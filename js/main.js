@@ -15,7 +15,7 @@ import { encodeProject, decodeHash } from './share.js';
 import { codegen, codegenFile, funcName } from './gamesynth.js';
 import { makeZip, encodeWav } from './wav.js';
 import * as proj from './project.js';
-import { encodeRender } from './ogg.js';
+import { encodeRender, describeCodec, MP3_DEFAULT } from './encode.js';
 import { fitTopbar } from './topbar.js';
 import { VizPanel } from './vizpanel.js';
 
@@ -397,8 +397,7 @@ class App {
 
   describeFormat() {
     const x = this.project.export;
-    const fmt = x.format === 'ogg' ? `OGG q${x.oggQuality ?? 5}` : `WAV ${x.bitDepth === 32 ? '32f' : x.bitDepth + '-bit'}`;
-    return `${fmt} · ${x.sampleRate} Hz · ${x.channels === 1 ? 'mono' : 'stereo'} · ${x.normalize ? (x.normMode === 'lufs' ? x.lufs + ' LUFS' : 'peak ' + x.peakDb + ' dB') : 'no normalize'}`;
+    return `${describeCodec(x)} · ${x.sampleRate} Hz · ${x.channels === 1 ? 'mono' : 'stereo'} · ${x.normalize ? (x.normMode === 'lufs' ? x.lufs + ' LUFS' : 'peak ' + x.peakDb + ' dB') : 'no normalize'}`;
   }
 
   async renderAllVariants(fid) {
@@ -413,9 +412,13 @@ class App {
     const { blob, ext } = r.blob ? r : await encodeRender(r, this.project.export, encodeWav);
     proj.download(blob, proj.safeName(r.name) + '.' + ext);
   }
-  get ext() { return this.project.export.format === 'ogg' ? 'ogg' : 'wav'; }
-  oggLoopNote(rs) {
-    if (this.project.export.format === 'ogg' && rs.some((r) => r.loop)) this.toast('OGG has no loop chunk: tick Loop in Godot’s Import dock for looping cues (the manifest marks them).');
+  get ext() { const f = this.project.export.format; return f === 'ogg' || f === 'mp3' ? f : 'wav'; }
+  loopNote(rs) {
+    const f = this.project.export.format;
+    if (rs.some((r) => r.loop)) {
+      if (f === 'ogg') this.toast('OGG has no loop chunk: tick Loop in Godot’s Import dock for looping cues (the manifest marks them).');
+      else if (f === 'mp3') this.toast('MP3 has no loop chunk and pads the start and end, so loops may click at the seam: use WAV or OGG for looping cues.');
+    }
   }
 
   async exportOne(fid) {
@@ -426,7 +429,7 @@ class App {
       const rs = await this.renderAllVariants(fid);
       if (rs.length === 1) proj.download(rs[0].blob, proj.safeName(rs[0].name) + '.' + rs[0].ext);
       else proj.download(await makeZip(rs.map((r) => ({ name: proj.safeName(r.name) + '.' + r.ext, blob: r.blob }))), proj.safeName(o.params.name) + '_variants.zip');
-      this.oggLoopNote(rs);
+      this.loopNote(rs);
       this.toast(`${proj.safeName(o.params.name)}${rs.length > 1 ? ` ×${rs.length}` : ''} — ${this.describeFormat()} · ${rs[0].seconds.toFixed(2)}s${rs[0].loop ? ' · loop' : ''}`);
     } catch (e) { console.error(e); this.toast('Export failed: ' + e.message, 'err'); }
     this.busy(false);
@@ -451,7 +454,7 @@ class App {
       cues.push(cue);
     }
     const x = this.project.export;
-    const manifest = { generator: 'NodeAudio', project: this.project.name, format: x.format === 'ogg' ? 'ogg' : 'wav', ...(x.format === 'ogg' ? { oggQuality: x.oggQuality } : { bitDepth: x.bitDepth }), sampleRate: x.sampleRate, channels: x.channels, normalize: x.normalize ? (x.normMode === 'lufs' ? { lufs: x.lufs, ceilingDb: x.peakDb } : { peakDb: x.peakDb }) : null, cues };
+    const manifest = { generator: 'NodeAudio', project: this.project.name, format: this.ext, ...(x.format === 'ogg' ? { oggQuality: x.oggQuality } : x.format === 'mp3' ? { mp3: x.mp3Mode || MP3_DEFAULT } : { bitDepth: x.bitDepth }), sampleRate: x.sampleRate, channels: x.channels, normalize: x.normalize ? (x.normMode === 'lufs' ? { lufs: x.lufs, ceilingDb: x.peakDb } : { peakDb: x.peakDb }) : null, cues };
     files.push({ name: 'nodeaudio_cues.json', blob: new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' }) });
     const gs = this.outputs('gs_out');
     if (gs.length) {
@@ -469,8 +472,8 @@ class App {
     try {
       const { files } = await this.renderBank();
       proj.download(await makeZip(files), proj.safeName(this.project.name) + '_cues.zip');
-      this.toast(`Exported ${files.filter((f) => /\.(wav|ogg)$/.test(f.name)).length} file(s) + manifest — ${this.describeFormat()}`);
-      if (this.project.export.format === 'ogg' && this.outputs().some((o) => o.params.loop && !o.params.mute)) this.oggLoopNote([{ loop: true }]);
+      this.toast(`Exported ${files.filter((f) => /\.(wav|ogg|mp3)$/.test(f.name)).length} file(s) + manifest — ${this.describeFormat()}`);
+      if (this.project.export.format !== 'wav' && this.outputs().some((o) => o.params.loop && !o.params.mute)) this.loopNote([{ loop: true }]);
     } catch (e) { console.error(e); this.toast('Export failed: ' + e.message, 'err'); }
     this.busy(false);
     this.afterRender();
@@ -717,6 +720,7 @@ class App {
     on('#preset-godot', 'click', () => { Object.assign(this.project.export, proj.GODOT_EXPORT); this.commit(); this.renderExport(); this.toast('Export preset: Godot SFX — 22050 Hz mono 16-bit (matches Synth.MIX_RATE)'); });
     on('#preset-music', 'click', () => { Object.assign(this.project.export, { format: 'ogg', oggQuality: 6, sampleRate: 44100, channels: 2, bitDepth: 16, normalize: true, normMode: 'lufs', lufs: -14, peakDb: -1, trim: false }); this.commit(); this.renderExport(); this.toast('Export preset: Godot music — Ogg Vorbis q6, 44.1 kHz stereo, −14 LUFS'); });
     ex('#x-format', 'format', String);
+    ex('#x-mp3', 'mp3Mode', String);
     ex('#x-ogg', 'oggQuality', (v) => Math.max(-1, Math.min(10, Math.round(parseFloat(v)) || 5)));
 
     on('#help-btn', 'click', () => $('#help').classList.toggle('open'));
@@ -756,6 +760,7 @@ class App {
       else if (k === '?') $('#help').classList.toggle('open');
     });
     window.addEventListener('pointermove', (e) => (this._mouse = { x: e.clientX, y: e.clientY }), { passive: true });
+    window.addEventListener('pointerdown', (e) => (this._pointerType = e.pointerType), { capture: true, passive: true });
   }
 
   // ---------------------------------------------------------------- add menu
@@ -763,9 +768,10 @@ class App {
     const m = $('#addmenu');
     const at = this.editor.toWorld(cx, cy);
     const from = opts.from;
+    window.removeEventListener('pointerdown', this._amClose, true); // reopened while open (long-press + contextmenu)
     m.classList.add('open');
-    m.style.left = Math.min(cx, innerWidth - 268) + 'px';
-    m.style.top = Math.min(cy, innerHeight - 388) + 'px';
+    m.style.left = Math.max(8, Math.min(cx, innerWidth - 268)) + 'px';
+    m.style.top = Math.max(8, Math.min(cy, innerHeight - 388)) + 'px';
     const input = $('input', m), list = $('.am-list', m);
     input.value = '';
     let idx = 0, items = [];
@@ -792,15 +798,20 @@ class App {
       else if (e.key === 'Enter' && items[idx]) pick(items[idx][0]);
       else if (e.key === 'Escape') this.closeAddMenu();
     };
-    list.onpointerdown = (e) => { const it = e.target.closest('.am-item'); if (it) { e.preventDefault(); pick(it.dataset.k); } };
-    list.onpointermove = (e) => { const it = e.target.closest('.am-item'); if (it) { const i = items.findIndex(([k]) => k === it.dataset.k); if (i !== idx) { idx = i; render(); } } };
+    // pick on click, not pointerdown: on a touch screen a finger going down on the list is
+    // usually the start of a scroll, and picking there closed the menu under it. Mouse
+    // presses still keep focus in the search box.
+    list.onmousedown = (e) => e.preventDefault();
+    list.onclick = (e) => { const it = e.target.closest('.am-item'); if (it) pick(it.dataset.k); };
+    list.onpointermove = (e) => { if (e.pointerType !== 'mouse') return; const it = e.target.closest('.am-item'); if (it) { const i = items.findIndex(([k]) => k === it.dataset.k); if (i !== idx) { idx = i; render(); } } };
     render();
-    input.focus();
-    setTimeout(() => input.focus(), 0);
+    // on touch, focusing the search box pops the on-screen keyboard over the list (and
+    // resizes the viewport under the menu): let the user tap the box if they want to type
+    if (this._pointerType !== 'touch') { input.focus(); setTimeout(() => input.focus(), 0); }
     this._amClose = (e) => { if (!m.contains(e.target)) this.closeAddMenu(); };
-    setTimeout(() => window.addEventListener('pointerdown', this._amClose), 0);
+    setTimeout(() => window.addEventListener('pointerdown', this._amClose, true), 0); // capture: widgets stop pointerdown bubbling
   }
-  closeAddMenu() { $('#addmenu').classList.remove('open'); window.removeEventListener('pointerdown', this._amClose); }
+  closeAddMenu() { $('#addmenu').classList.remove('open'); window.removeEventListener('pointerdown', this._amClose, true); if (document.activeElement === $('#addmenu input')) document.activeElement.blur(); }
 
   openPianoRoll(n) { this.roll.open(n); }
   openVisualizer(params = null) { this.vizp.open(params); }
@@ -831,15 +842,15 @@ class App {
   renderExport() {
     const x = this.project.export;
     $('#x-rate').value = x.sampleRate; $('#x-ch').value = x.channels; $('#x-bits').value = x.bitDepth;
-    const ogg = x.format === 'ogg';
-    $('#x-format').value = ogg ? 'ogg' : 'wav'; $('#x-ogg').value = x.oggQuality ?? 5;
-    $('#x-bits-f').hidden = ogg; $('#x-ogg-f').hidden = !ogg;
+    const ogg = x.format === 'ogg', mp3 = x.format === 'mp3';
+    $('#x-format').value = this.ext; $('#x-ogg').value = x.oggQuality ?? 5; $('#x-mp3').value = x.mp3Mode || MP3_DEFAULT;
+    $('#x-bits-f').hidden = ogg || mp3; $('#x-ogg-f').hidden = !ogg; $('#x-mp3-f').hidden = !mp3;
     $('#x-norm').checked = x.normalize; $('#x-peak').value = x.peakDb; $('#x-trim').checked = x.trim;
     $('#x-normmode').value = x.normMode || 'peak'; $('#x-lufs').value = x.lufs ?? -16;
     $('#x-normmode').disabled = $('#x-peak').disabled = !x.normalize;
     $('#x-lufs').disabled = !x.normalize || x.normMode !== 'lufs';
     $('#x-peak-label').textContent = x.normMode === 'lufs' ? 'Ceiling (dBFS)' : 'Peak (dBFS)';
-    $('#preset-godot').classList.toggle('on', !ogg && x.sampleRate === 22050 && x.channels === 1 && x.bitDepth === 16);
+    $('#preset-godot').classList.toggle('on', this.ext === 'wav' && x.sampleRate === 22050 && x.channels === 1 && x.bitDepth === 16);
     $('#preset-music').classList.toggle('on', ogg && x.sampleRate === 44100 && x.channels === 2);
     $('#fmt-line').textContent = this.describeFormat();
   }
@@ -911,7 +922,8 @@ class App {
     }
     const n = outs.filter((o) => !o.params.mute).reduce((a, o) => a + Math.max(1, o.params.variants | 0), 0);
     const E = this.ext.toUpperCase();
-    $('#export-all').textContent = n > 1 || gs.length ? `Export all (${n} ${E}${gs.length ? ' + .gd' : ''})` : `Export ${E}`;
+    // the short label is what the top bar shows on phones (js/topbar.js: .tight)
+    $('#export-all').innerHTML = `<span class="xa-long">${n > 1 || gs.length ? `Export all (${n} ${E}${gs.length ? ' + .gd' : ''})` : `Export ${E}`}</span><span class="xa-short">Export</span>`;
     $('#export-gd').hidden = !gs.length;
   }
 

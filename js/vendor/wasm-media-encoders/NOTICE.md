@@ -1,12 +1,13 @@
 # Third-party: wasm-media-encoders 0.7.0
 
 Vendored unmodified from the npm package `wasm-media-encoders@0.7.0`
-(<https://github.com/arseneyr/wasm-media-encoders>), used for Ogg Vorbis export.
+(<https://github.com/arseneyr/wasm-media-encoders>), used for Ogg Vorbis and MP3 export.
 
 | File | From the package | SHA-256 |
 | --- | --- | --- |
 | `WasmMediaEncoder.min.js` | `dist/umd/WasmMediaEncoder.min.js` | `dd4e17abf5377dfecc726d6ec5e7b72dab01cf3522974278e5347f4e68480fb3` |
 | `ogg.wasm` | `wasm/ogg.wasm` | `cd1f50349e58e650e33e3f0b850a785ed612c4abaa4756e520e50b2583cf07ed` |
+| `mp3.wasm` | `wasm/mp3.wasm` | `85e81719250b9a667b1258143f689dda70e3e57a7e7c29ab0b4cef65c8f6eb9a` |
 | `LICENSE` | `LICENSE` (MIT) | |
 
 `ogg.wasm` contains libvorbis and libogg compiled to WebAssembly. Those libraries are
@@ -42,3 +43,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+`mp3.wasm` contains the LAME MP3 encoder (<https://lame.sourceforge.io/>) compiled to
+WebAssembly. LAME is © the LAME project authors and distributed under the GNU Lesser
+General Public License, version 2 or later (<https://www.gnu.org/licenses/old-licenses/lgpl-2.0.html>).
+It is shipped here unmodified as a separate file that the app loads at run time, so it can
+be swapped for another build of the same package: replace `mp3.wasm` with any compatible
+`wasm/mp3.wasm` from `wasm-media-encoders`. Its source is in the package's repository
+above, which builds it from upstream LAME.

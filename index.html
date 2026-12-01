@@ -108,10 +108,12 @@
       </div>
       <div class="two">
         <label class="field"><span>Format</span>
-          <select id="x-format"><option value="wav">WAV (PCM)</option><option value="ogg">OGG Vorbis</option></select></label>
+          <select id="x-format"><option value="wav">WAV (PCM)</option><option value="ogg">OGG Vorbis</option><option value="mp3">MP3</option></select></label>
         <label class="field" id="x-bits-f"><span>Bit depth</span>
           <select id="x-bits"><option value="8">8-bit</option><option value="16">16-bit</option><option value="24">24-bit</option><option value="32">32-bit float</option></select></label>
         <label class="field" id="x-ogg-f" hidden title="Vorbis VBR quality: 3 ≈ 112 kb/s, 5 ≈ 160 kb/s, 6 ≈ 192 kb/s, 8 ≈ 256 kb/s (stereo 44.1 kHz)"><span>OGG quality (−1…10)</span><input id="x-ogg" type="number" min="-1" max="10" step="1"></label>
+        <label class="field" id="x-mp3-f" hidden title="LAME VBR presets pick the bitrate per passage (V0 best). Constant bitrates are capped at 160 kb/s at 24 kHz and below."><span>MP3 quality</span>
+          <select id="x-mp3"><option value="v0">V0 (~245 kb/s VBR)</option><option value="v2">V2 (~190 kb/s VBR)</option><option value="v4">V4 (~165 kb/s VBR)</option><option value="v6">V6 (~130 kb/s VBR)</option><option value="c320">320 kb/s CBR</option><option value="c256">256 kb/s CBR</option><option value="c192">192 kb/s CBR</option><option value="c160">160 kb/s CBR</option><option value="c128">128 kb/s CBR</option><option value="c96">96 kb/s CBR</option><option value="c64">64 kb/s CBR</option></select></label>
       </div>
       <div class="two">
         <label class="field"><span>Normalize to</span>
@@ -123,14 +125,14 @@
       </div>
       <label class="check"><input id="x-norm" type="checkbox"><span>Normalize each cue</span></label>
       <label class="check"><input id="x-trim" type="checkbox"><span>Trim trailing silence (one-shots)</span></label>
-      <div class="hint">WAV loops carry a <code>smpl</code> chunk — Godot 4 imports them looping. OGG is ~10× smaller (best for music); tick Loop on import. <span id="fmt-line"></span></div>
+      <div class="hint">WAV loops carry a <code>smpl</code> chunk — Godot 4 imports them looping. OGG is ~10× smaller (best for music); tick Loop on import. MP3 plays anywhere, but pads loop seams. <span id="fmt-line"></span></div>
     </section>
 
     <section class="grow">
       <h3>Cues</h3>
       <div id="outputs"></div>
       <div class="cue-actions">
-        <button id="export-folder" class="btn sm" title="Write WAVs + manifest straight into a folder (Chrome/Edge). Remembers the folder per project.">Export to folder…</button>
+        <button id="export-folder" class="btn sm" title="Write the cue files + manifest straight into a folder (Chrome/Edge). Remembers the folder per project.">Export to folder…</button>
         <button id="export-gd" class="btn sm" hidden title="Download nodeaudio_cues.gd with every Synth Cue's bake function">⤓ .gd</button>
       </div>
     </section>

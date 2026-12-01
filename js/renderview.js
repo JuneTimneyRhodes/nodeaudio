@@ -1,6 +1,7 @@
 // Rendered-cue inspector: waveform, spectrogram and loudness stats of an export.
 
 import { spectrogram, heat } from './dsp.js';
+import { describeCodec } from './encode.js';
 
 const db = (x) => (x > 0 ? 20 * Math.log10(x) : -Infinity);
 const fmtDb = (x) => (isFinite(x) ? x.toFixed(1) : '-∞');
@@ -34,7 +35,7 @@ export class RenderView {
     this.el.classList.add('open');
     const x = this.app.project.export;
     this.el.querySelector('.rv-name').textContent = r.name + '.' + (r.ext || 'wav');
-    this.el.querySelector('.rv-fmt').textContent = `${r.sampleRate} Hz · ${r.channels.length === 1 ? 'mono' : 'stereo'} · ${x.format === 'ogg' ? 'OGG q' + (x.oggQuality ?? 5) : x.bitDepth === 32 ? '32f' : x.bitDepth + '-bit'}${r.loop ? ' · loop' : ''}`;
+    this.el.querySelector('.rv-fmt').textContent = `${r.sampleRate} Hz · ${r.channels.length === 1 ? 'mono' : 'stereo'} · ${describeCodec(x)}${r.loop ? ' · loop' : ''}`;
     const rms = Math.sqrt(r.channels.reduce((s, c) => s + c.reduce((a, v) => a + v * v, 0), 0) / (r.channels.length * r.channels[0].length));
     const stats = [
       ['Length', r.seconds.toFixed(3) + ' s'], ['Peak', fmtDb(db(r.peak)) + ' dBFS'], ['RMS', fmtDb(db(rms)) + ' dBFS'],

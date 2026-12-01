@@ -93,6 +93,13 @@ them on the `SFX`, `SFXFar`, `Cockpit`, `UI` and `Music` buses.
   the default for short SFX, matching the game's `AudioStreamWAV` cues. Encoding uses
   libvorbis compiled to WebAssembly, vendored in `js/vendor/wasm-media-encoders/`
   (MIT / BSD — see its `NOTICE.md`) and loaded only when you export an OGG.
+- **MP3.** Set *Format* to MP3 for files that play anywhere — sharing a render, a
+  trailer, a web page (Godot plays them too, as `AudioStreamMP3`). Pick a LAME VBR preset
+  (V0 best … V6) or a constant bitrate (64–320 kb/s; capped at 160 kb/s at 24 kHz and
+  below, where MPEG-2 tops out). The file keeps the export sample rate. MP3 pads the start
+  and end of every file, so looping cues can click at the seam: keep loops in WAV or OGG.
+  Encoding uses LAME compiled to WebAssembly from the same vendored package (LGPL — see
+  its `NOTICE.md`), loaded only when you export an MP3.
 - **Loops** render two passes and keep the second (so tails ring into the start), fold
   an equal-power crossfade over the seam, and carry a `smpl` chunk: Godot 4's default
   import mode, *Detect From WAV*, loops them with no `.import` edits.
