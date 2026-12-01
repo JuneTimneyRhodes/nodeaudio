@@ -1,6 +1,7 @@
 // Piano roll drawer for Piano Roll nodes.
 
 import { noteName, CATEGORIES } from './nodes.js';
+import { longPress } from './touch.js';
 
 const KEYW = 46, ROWH = 14, LO = 24, HI = 108;
 const isBlack = (n) => [1, 3, 6, 8, 10].includes(n % 12);
@@ -20,7 +21,7 @@ export class PianoRoll {
           <option value="1">1 beat</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option>
           <option value="0.125">1/32</option><option value="0.3333333">1/8T</option><option value="0">off</option></select></label>
         <label class="pr-ctl">Zoom <input class="pr-zoom" type="range" min="16" max="160" value="48"></label>
-        <span class="pr-help">click: add · drag: move · drag edge: resize · right-click / double-click: delete · shift-drag ↕: velocity</span>
+        <span class="pr-help">click: add · drag: move · drag edge: resize · right-click / double-click / long-press: delete · shift-drag ↕: velocity</span>
         <span class="grow"></span>
         <button class="btn sm rec-btn" id="pr-rec" title="Arm recording: notes played on ⌨ / MIDI while the transport runs are written here">● Rec</button>
         <button class="btn ghost pr-clear">Clear</button>
@@ -32,6 +33,8 @@ export class PianoRoll {
     el.querySelector('.pr-snap').addEventListener('change', (e) => (this.snap = parseFloat(e.target.value)));
     el.querySelector('.pr-zoom').addEventListener('input', (e) => { this.beatW = +e.target.value; this.layout(); });
     el.querySelector('.pr-clear').addEventListener('click', () => { if (this.node) { this.node.data.notes = []; this.changed(); } });
+    // long-press an existing note to delete it (picked before down() can add a new one)
+    longPress(this.cv, (e) => { if (!this.node) return null; const h = this.hit(e); return h && h.note; }, (n) => this.remove(n));
     this.cv.addEventListener('pointerdown', (e) => this.down(e));
     this.cv.addEventListener('pointermove', (e) => this.hover(e));
     this.cv.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -88,7 +91,7 @@ export class PianoRoll {
     this.cv.style.cursor = h ? (h.edge ? 'ew-resize' : 'grab') : this.pos(e).x < KEYW ? 'pointer' : 'crosshair';
   }
 
-  remove(n) { this.node.data.notes = this.node.data.notes.filter((x) => x !== n); this.changed(); }
+  remove(n) { if (!this.node.data.notes.includes(n)) return; this.node.data.notes = this.node.data.notes.filter((x) => x !== n); this.changed(); }
 
   down(e) {
     if (!this.node) return;
@@ -128,12 +131,13 @@ export class PianoRoll {
     };
     const up = () => {
       this.dragging = false;
-      this.cv.removeEventListener('pointermove', mv); this.cv.removeEventListener('pointerup', up);
-      if (mode !== 'vel') this.lastLen = n.l;
+      this.cv.removeEventListener('pointermove', mv); this.cv.removeEventListener('pointerup', up); this.cv.removeEventListener('pointercancel', up);
+      if (mode !== 'vel' && this.node.data.notes.includes(n)) this.lastLen = n.l;
       this.changed();
     };
     this.cv.addEventListener('pointermove', mv);
     this.cv.addEventListener('pointerup', up);
+    this.cv.addEventListener('pointercancel', up);
     this.draw();
   }
 

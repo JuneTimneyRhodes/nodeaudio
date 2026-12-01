@@ -3,6 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    // iOS zooms the page into any focused field with text under 16px and often stays zoomed.
+    // maximum-scale stops that auto-zoom; iOS still lets people pinch-zoom (other browsers
+    // would not, so this is iOS only).
+    if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) document.querySelector('meta[name=viewport]').content += ', maximum-scale=1';
+  </script>
   <title>NodeAudio</title>
   <meta name="description" content="A node-based audio workstation in the browser. Patch synths and samplers, arrange songs, export game-ready WAV cues and GDScript.">
   <meta name="theme-color" content="#0c111b">
@@ -19,7 +25,8 @@
 <div id="app">
   <header id="topbar">
     <div class="brand">
-      <svg viewBox="0 0 32 32" width="26" height="26"><defs><linearGradient id="lg" x1="0" x2="1"><stop offset="0" stop-color="#3fd8ff"/><stop offset=".5" stop-color="#a98bff"/><stop offset="1" stop-color="#ff5f9e"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="#121826"/><path d="M5 16c3 0 3-8 6-8s3 16 6 16 3-12 6-12 2 4 4 4" stroke="url(#lg)" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg>
+      <button id="left-toggle" class="btn icon ghost" title="Nodes, presets &amp; samples" aria-controls="left" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+      <svg class="logo" viewBox="0 0 32 32" width="26" height="26"><defs><linearGradient id="lg" x1="0" x2="1"><stop offset="0" stop-color="#3fd8ff"/><stop offset=".5" stop-color="#a98bff"/><stop offset="1" stop-color="#ff5f9e"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="#121826"/><path d="M5 16c3 0 3-8 6-8s3 16 6 16 3-12 6-12 2 4 4 4" stroke="url(#lg)" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg>
       <span data-pri="100" data-drop>Node<b>Audio</b></span>
     </div>
 
@@ -108,10 +115,12 @@
       </div>
       <div class="two">
         <label class="field"><span>Format</span>
-          <select id="x-format"><option value="wav">WAV (PCM)</option><option value="ogg">OGG Vorbis</option></select></label>
+          <select id="x-format"><option value="wav">WAV (PCM)</option><option value="ogg">OGG Vorbis</option><option value="mp3">MP3</option></select></label>
         <label class="field" id="x-bits-f"><span>Bit depth</span>
           <select id="x-bits"><option value="8">8-bit</option><option value="16">16-bit</option><option value="24">24-bit</option><option value="32">32-bit float</option></select></label>
         <label class="field" id="x-ogg-f" hidden title="Vorbis VBR quality: 3 ≈ 112 kb/s, 5 ≈ 160 kb/s, 6 ≈ 192 kb/s, 8 ≈ 256 kb/s (stereo 44.1 kHz)"><span>OGG quality (−1…10)</span><input id="x-ogg" type="number" min="-1" max="10" step="1"></label>
+        <label class="field" id="x-mp3-f" hidden title="LAME VBR presets pick the bitrate per passage (V0 best). Constant bitrates are capped at 160 kb/s at 24 kHz and below."><span>MP3 quality</span>
+          <select id="x-mp3"><option value="v0">V0 (~245 kb/s VBR)</option><option value="v2">V2 (~190 kb/s VBR)</option><option value="v4">V4 (~165 kb/s VBR)</option><option value="v6">V6 (~130 kb/s VBR)</option><option value="c320">320 kb/s CBR</option><option value="c256">256 kb/s CBR</option><option value="c192">192 kb/s CBR</option><option value="c160">160 kb/s CBR</option><option value="c128">128 kb/s CBR</option><option value="c96">96 kb/s CBR</option><option value="c64">64 kb/s CBR</option></select></label>
       </div>
       <div class="two">
         <label class="field"><span>Normalize to</span>
@@ -123,14 +132,14 @@
       </div>
       <label class="check"><input id="x-norm" type="checkbox"><span>Normalize each cue</span></label>
       <label class="check"><input id="x-trim" type="checkbox"><span>Trim trailing silence (one-shots)</span></label>
-      <div class="hint">WAV loops carry a <code>smpl</code> chunk — Godot 4 imports them looping. OGG is ~10× smaller (best for music); tick Loop on import. <span id="fmt-line"></span></div>
+      <div class="hint">WAV loops carry a <code>smpl</code> chunk — Godot 4 imports them looping. OGG is ~10× smaller (best for music); tick Loop on import. MP3 plays anywhere, but pads loop seams. <span id="fmt-line"></span></div>
     </section>
 
     <section class="grow">
       <h3>Cues</h3>
       <div id="outputs"></div>
       <div class="cue-actions">
-        <button id="export-folder" class="btn sm" title="Write WAVs + manifest straight into a folder (Chrome/Edge). Remembers the folder per project.">Export to folder…</button>
+        <button id="export-folder" class="btn sm" title="Write the cue files + manifest straight into a folder (Chrome/Edge). Remembers the folder per project.">Export to folder…</button>
         <button id="export-gd" class="btn sm" hidden title="Download nodeaudio_cues.gd with every Synth Cue's bake function">⤓ .gd</button>
       </div>
     </section>

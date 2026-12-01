@@ -4,6 +4,7 @@
 
 import { TYPES, CATEGORIES } from './nodes.js';
 import { uid } from './project.js';
+import { longPress } from './touch.js';
 import { drawWave } from './editor.js';
 
 const HEAD = 170, ROW = 38, RULER = 24;
@@ -22,7 +23,7 @@ export class Arrangement {
         <label class="pr-ctl">Snap <select class="ar-snap"><option value="4">bar</option><option value="1" selected>beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option></select></label>
         <label class="pr-ctl">Zoom <input class="ar-zoom" type="range" min="4" max="80" value="18"></label>
         <select class="ar-add btn ghost"></select>
-        <span class="pr-help">double-click a lane: add clip · drag: move · drag edge: resize/trim · Alt-drag: copy · right-click: delete · click ruler: jump</span>
+        <span class="pr-help">double-click a lane: add clip · drag: move · drag edge: resize/trim · Alt-drag: copy · right-click / long-press: delete · click ruler: jump</span>
       </div>
       <div class="ar-body"><div class="ar-heads"></div><div class="ar-scroll"><canvas class="ar-canvas"></canvas></div></div>`;
     this.heads = el.querySelector('.ar-heads');
@@ -35,6 +36,7 @@ export class Arrangement {
     el.querySelector('.ar-zoom').addEventListener('input', (e) => { this.beatW = +e.target.value; this.layout(); });
     el.querySelector('.ar-add').addEventListener('change', (e) => { const id = e.target.value; e.target.value = ''; if (id) this.addTrack(id); });
     this.scroll.addEventListener('scroll', () => (this.heads.scrollTop = this.scroll.scrollTop));
+    longPress(this.cv, (e) => { const h = this.hit(e); return h && h.clip; }, (c) => { this.drag = false; this.removeClip(c); });
     this.cv.addEventListener('pointerdown', (e) => this.down(e));
     this.cv.addEventListener('dblclick', (e) => this.dbl(e));
     this.cv.addEventListener('contextmenu', (e) => { e.preventDefault(); const h = this.hit(e); if (h && h.clip) this.removeClip(h.clip); });
@@ -108,7 +110,7 @@ export class Arrangement {
     this.app.commit();
   }
 
-  removeClip(c) { this.song.clips = this.song.clips.filter((x) => x !== c); this.changed(); }
+  removeClip(c) { if (!this.song.clips.includes(c)) return; this.song.clips = this.song.clips.filter((x) => x !== c); this.changed(); }
 
   pos(e) {
     const r = this.cv.getBoundingClientRect();
@@ -171,9 +173,10 @@ export class Arrangement {
       }
       this.draw();
     };
-    const up = () => { this.drag = false; this.cv.removeEventListener('pointermove', mv); this.cv.removeEventListener('pointerup', up); this.changed(); };
+    const up = () => { this.drag = false; this.cv.removeEventListener('pointermove', mv); this.cv.removeEventListener('pointerup', up); this.cv.removeEventListener('pointercancel', up); this.changed(); };
     this.cv.addEventListener('pointermove', mv);
     this.cv.addEventListener('pointerup', up);
+    this.cv.addEventListener('pointercancel', up);
   }
 
   draw(play = -1) {

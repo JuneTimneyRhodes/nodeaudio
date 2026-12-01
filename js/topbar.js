@@ -23,11 +23,23 @@ export function fitTopbar(bar) {
   };
 
   const fits = () => bar.scrollWidth <= bar.clientWidth + 1;
+  const isOpen = () => menu.classList.contains('open');
+  // Width at which the last fit still overflowed with everything moved out: re-fitting at
+  // that same width cannot help, so the safety net below leaves it alone.
+  let stuckAt = -1;
+  // Re-fitting moves the controls back into the bar and out again. Doing that while the
+  // menu is open yanks a <select> picker or a focused input out from under the user (on
+  // phones the bar can stay overflowing, and the menu would then close itself every
+  // 500 ms) — so wait until the menu closes.
+  let deferred = false;
 
   const fit = () => {
+    if (isOpen()) { deferred = true; return; }
+    deferred = false;
     restore();
-    bar.classList.remove('crowded');
+    bar.classList.remove('crowded', 'tight');
     more.hidden = true;
+    stuckAt = -1;
     if (fits()) return;
     bar.classList.add('crowded'); // tighter gaps, separators hidden
     if (fits()) return;
@@ -39,6 +51,8 @@ export function fitTopbar(bar) {
       moved.push(el);
       el.classList.add('ovf-hidden'); // take it out of the bar now so the next measure is right
     }
+    if (!fits()) bar.classList.add('tight'); // phones: short Export label, compact position readout
+    if (!fits()) stuckAt = bar.clientWidth;
     if (!moved.length) { more.hidden = true; return; } // dropping decoration was enough
     // the menu lists controls in their bar order (left to right)
     moved.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
@@ -53,19 +67,23 @@ export function fitTopbar(bar) {
     }
   };
 
+  const close = () => {
+    if (!isOpen()) return;
+    menu.classList.remove('open');
+    if (deferred) schedule();
+  };
   more.addEventListener('click', (e) => {
     e.stopPropagation();
-    const open = !menu.classList.contains('open');
-    menu.classList.toggle('open', open);
-    if (open) {
-      const r = more.getBoundingClientRect();
-      menu.style.top = r.bottom + 6 + 'px';
-      menu.style.right = Math.max(8, innerWidth - r.right) + 'px';
-    }
+    if (isOpen()) return close();
+    menu.classList.add('open');
+    const r = more.getBoundingClientRect();
+    menu.style.top = r.bottom + 6 + 'px';
+    menu.style.right = Math.max(8, innerWidth - r.right) + 'px';
   });
-  document.addEventListener('pointerdown', (e) => { if (!menu.contains(e.target) && e.target !== more) menu.classList.remove('open'); });
+  // capture phase: many controls stop pointerdown from bubbling (node widgets, sliders)
+  document.addEventListener('pointerdown', (e) => { if (!menu.contains(e.target) && !more.contains(e.target)) close(); }, true);
   // clicking a button in the menu runs it and closes the menu; selects stay open to pick
-  menu.addEventListener('click', (e) => { if (e.target.closest('button')) menu.classList.remove('open'); });
+  menu.addEventListener('click', (e) => { if (e.target.closest('button')) close(); });
 
   // a timer, not requestAnimationFrame: rAF is paused while the page is in the background,
   // and widths change then too (fonts and labels finishing loading)
@@ -81,7 +99,7 @@ export function fitTopbar(bar) {
   for (const el of bar.querySelectorAll('#install, #export-gd')) new MutationObserver(schedule).observe(el, { attributes: true, attributeFilter: ['hidden'] });
   // safety net for width changes no observer reports (late font swaps, label updates):
   // re-fit whenever the bar is found overflowing. Cheap — one layout read.
-  setInterval(() => { if (!fits()) schedule(); }, 500);
+  setInterval(() => { if (!fits() && !isOpen() && bar.clientWidth !== stuckAt) schedule(); }, 500);
   window.addEventListener('load', schedule);
   fit();
   return fit;

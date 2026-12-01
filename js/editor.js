@@ -482,8 +482,15 @@ export class Editor {
     e.preventDefault();
     const v = this.P.view, x0 = e.clientX, y0 = e.clientY, vx = v.x, vy = v.y;
     this.el.classList.add('panning');
-    const mv = (ev) => { v.x = vx + ev.clientX - x0; v.y = vy + ev.clientY - y0; this.applyView(); };
-    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); this.el.classList.remove('panning'); this.app.saveSoon(); };
+    // touch: holding still on empty canvas opens the add menu (iOS never sends contextmenu;
+    // on Android both fire and openAddMenu just reopens in place)
+    let hold = e.pointerType === 'touch' && setTimeout(() => this.app.openAddMenu(x0, y0), 550);
+    const mv = (ev) => {
+      if (hold && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) { clearTimeout(hold); hold = 0; }
+      v.x = vx + ev.clientX - x0; v.y = vy + ev.clientY - y0; this.applyView();
+    };
+    const up = () => { clearTimeout(hold); window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); this.el.classList.remove('panning'); this.app.saveSoon(); };
+    window.addEventListener('pointercancel', up);
     window.addEventListener('pointermove', mv);
     window.addEventListener('pointerup', up);
   }

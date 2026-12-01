@@ -1,13 +1,19 @@
 /* ------------------------------------------------------------------ v2: dock, arrangement, sample editor, groups, modals */
 #dock { grid-area: roll; height: 34px; overflow: hidden; background: #0a0e15; border-top: 1px solid var(--line); display: flex; flex-direction: column; transition: height .2s ease; }
-#dock.open { height: 320px; }
-.dock-tabs { display: flex; align-items: center; gap: 2px; height: 34px; flex: none; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.dock-tab { height: 26px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--dim); cursor: pointer; font-weight: 500; }
+#dock.open { height: 320px; height: min(320px, 50dvh); }
+.dock-tabs { display: flex; align-items: center; gap: 2px; height: 34px; flex: none; padding: 0 0 0 8px; overflow-x: auto; scrollbar-width: none; background: var(--panel); border-bottom: 1px solid var(--line); }
+.dock-tab { flex: none; white-space: nowrap; height: 26px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--dim); cursor: pointer; font-weight: 500; }
 .dock-tab:hover { color: #fff; background: rgba(255,255,255,.05); }
 #dock.open .dock-tab.on { color: #fff; background: rgba(255,255,255,.08); box-shadow: inset 0 -2px 0 var(--accent); }
 .dock-panel { display: none; flex: 1; min-height: 0; flex-direction: column; }
 #dock.open .dock-panel.on { display: flex; }
 #dock:not(.open) #dock-close { display: none; }
+/* the close button stays on screen however far the tabs scroll */
+#dock-close { position: sticky; right: 0; flex: none; height: 34px; width: 38px; border-radius: 0; background: var(--panel); box-shadow: -8px 0 12px -4px var(--panel); }
+/* dock toolbars scroll sideways on narrow screens instead of pushing controls off the edge */
+.pr-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.pr-bar > * { flex: none; white-space: nowrap; }
+.pr-bar > .pr-help { flex: 1 1 auto; min-width: 120px; }
 
 
 #topbar { overflow: hidden; }
@@ -99,7 +105,7 @@ h3 { display: flex; align-items: center; }
 /* modals: render inspector + GDScript */
 #renderview, #codeview { position: fixed; inset: 0; z-index: 65; display: none; place-items: center; background: rgba(4,6,10,.65); backdrop-filter: blur(4px); }
 #renderview.open, #codeview.open { display: grid; }
-.rv-card, .cv-card { width: min(980px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 14px; padding: 16px 18px; box-shadow: 0 30px 80px -20px #000; }
+.rv-card, .cv-card { width: min(980px, calc(100vw - 32px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 14px; padding: 16px 18px; box-shadow: 0 30px 80px -20px #000; }
 .rv-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .rv-name, .cv-title { font: 600 14px var(--mono); }
 .rv-fmt { color: var(--dim); font-size: 11px; }
@@ -127,7 +133,11 @@ h3 { display: flex; align-items: center; }
 #topbar.crowded .sep { display: none; }
 #topbar.crowded .transport { margin-left: 0; gap: 4px; }
 #topbar.crowded .group { gap: 2px; }
-#more-menu { position: fixed; z-index: 75; display: none; flex-direction: column; gap: 4px; min-width: 230px; padding: 8px; background: rgba(16,21,32,.98); backdrop-filter: blur(12px); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 24px 60px -12px rgba(0,0,0,.9); }
+#export-all .xa-short { display: none; }
+#topbar.tight #export-all .xa-long { display: none; }
+#topbar.tight #export-all .xa-short { display: inline; }
+#topbar.tight .pos { width: 76px; padding: 0 7px; }
+#more-menu { position: fixed; z-index: 75; display: none; flex-direction: column; gap: 4px; min-width: 230px; padding: 8px; background: rgba(16,21,32,.98); backdrop-filter: blur(12px); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 24px 60px -12px rgba(0,0,0,.9); max-height: calc(100vh - 72px); max-height: calc(100dvh - 72px); overflow-y: auto; overscroll-behavior: contain; }
 #more-menu.open { display: flex; animation: pop .12s ease-out; }
 .more-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
 .more-row > span { color: var(--dim); font-size: 11.5px; padding-left: 8px; }
