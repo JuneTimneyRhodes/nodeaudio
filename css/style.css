@@ -28,7 +28,7 @@ button, input, select { font: inherit; color: inherit; }
 ::-webkit-scrollbar-track { background: transparent; }
 
 #app {
-  display: grid; height: 100vh;
+  display: grid; height: 100vh; height: 100dvh; /* dvh: the visible height, without the mobile address bar */
   grid-template-columns: 216px 1fr 288px;
   grid-template-rows: 56px 1fr auto;
   grid-template-areas: 'top top top' 'left canvas right' 'left roll right';
@@ -275,7 +275,7 @@ code { font-family: var(--mono); font-size: 10.5px; background: rgba(255,255,255
 /* ------------------------------------------------------------------ overlays */
 #help { position: fixed; inset: 0; z-index: 60; display: none; place-items: center; background: rgba(4,6,10,.6); backdrop-filter: blur(4px); }
 #help.open { display: grid; }
-.help-card { position: relative; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 14px; padding: 22px 24px; box-shadow: 0 30px 80px -20px #000; }
+.help-card { position: relative; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 14px; padding: 22px 24px; box-shadow: 0 30px 80px -20px #000; }
 .help-card h2 { margin: 0 0 6px; font-size: 18px; }
 .help-card p { color: #b5bfd2; line-height: 1.6; }
 .help-card .small { font-size: 11.5px; color: var(--dim); }
@@ -295,13 +295,31 @@ kbd { font: 10.5px var(--mono); padding: 2px 6px; border-radius: 5px; background
 .toast.in { opacity: 1; transform: none; }
 
 /* ------------------------------------------------------------------ small screens */
+#left-toggle { display: none; }
 @media (max-width: 1100px) {
   #app { grid-template-columns: 0 1fr 260px; }
-  #left { display: none; }
+  /* the left panel becomes a drawer, opened from the button that replaces the logo */
+  .brand .logo { display: none; }
+  #left-toggle { display: inline-flex; }
+  #left-toggle.on { color: #fff; background: rgba(255,255,255,.08); }
+  #left { position: fixed; z-index: 70; top: 56px; bottom: 0; left: 0; width: min(300px, 86vw); border-right: 1px solid var(--line2); box-shadow: 24px 0 60px -20px rgba(0,0,0,.9); transform: translateX(-102%); visibility: hidden; transition: transform .2s ease, visibility 0s .2s; }
+  #left.open { transform: none; visibility: visible; transition: transform .2s ease; }
+  #left section.nodes-sec { max-height: 40%; }
 }
-@media (max-width: 760px) {
+/* narrow + landscape (phones on their side): keep the side column, a stacked layout
+   would leave the canvas a thin strip */
+@media (max-width: 760px) and (orientation: landscape) {
+  #app { grid-template-columns: 0 1fr 240px; }
+}
+@media (max-width: 760px) and (orientation: portrait) {
   #app { grid-template-columns: 1fr; grid-template-rows: 56px 1fr auto auto; grid-template-areas: 'top' 'canvas' 'roll' 'right'; }
-  #right { max-height: 38vh; border-left: 0; border-top: 1px solid var(--line); }
-  #topbar { padding: 0 8px; }
+  #right { max-height: 38vh; max-height: 38dvh; border-left: 0; border-top: 1px solid var(--line); }
+  /* with the dock open there is no room for both: the dock wins until it is closed */
+  #app.dock-open #right { display: none; }
   #toasts { right: 16px; }
+}
+@media (max-width: 760px) { #topbar { padding: 0 8px; } }
+/* fingers: bigger checkboxes */
+@media (pointer: coarse) {
+  .check input, .tog-inline input { width: 18px; height: 18px; }
 }

@@ -582,13 +582,21 @@ class App {
   showDock(tab) {
     const d = $('#dock');
     d.classList.add('open');
+    $('#app').classList.add('dock-open');
     d.dataset.tab = tab;
     d.querySelectorAll('.dock-tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     d.querySelectorAll('.dock-panel').forEach((p) => p.classList.toggle('on', p.dataset.tab === tab));
     if (tab === 'viz') this.vizp.refreshSources();
     requestAnimationFrame(() => { if (tab === 'song') this.arr.render(); if (tab === 'sample') this.sed.layout(); if (tab === 'roll') this.roll.layout(); });
   }
-  hideDock() { $('#dock').classList.remove('open'); }
+  hideDock() { $('#dock').classList.remove('open'); $('#app').classList.remove('dock-open'); }
+
+  // ---------------------------------------------------------------- left drawer (< 1100px)
+  toggleLeft(open = !$('#left').classList.contains('open')) {
+    $('#left').classList.toggle('open', open);
+    $('#left-toggle').classList.toggle('on', open);
+    $('#left-toggle').setAttribute('aria-expanded', open);
+  }
   toggleDock(tab) { const d = $('#dock'); if (d.classList.contains('open') && d.dataset.tab === tab) this.hideDock(); else this.showDock(tab); }
 
   updateLiveUI() {
@@ -724,6 +732,10 @@ class App {
     ex('#x-ogg', 'oggQuality', (v) => Math.max(-1, Math.min(10, Math.round(parseFloat(v)) || 5)));
 
     on('#help-btn', 'click', () => $('#help').classList.toggle('open'));
+    on('#left-toggle', 'click', () => this.toggleLeft());
+    // drawer: tapping outside closes it; adding a node or preset closes it so you see the result
+    document.addEventListener('pointerdown', (e) => { if ($('#left').classList.contains('open') && !e.target.closest('#left, #left-toggle')) this.toggleLeft(false); }, true);
+    $('#left').addEventListener('click', (e) => { if (getComputedStyle($('#left')).position === 'fixed' && e.target.closest('.pal-item') && !e.target.closest('.x')) this.toggleLeft(false); });
     $('#help').addEventListener('click', (e) => { if (e.target.id === 'help' || e.target.closest('.close')) $('#help').classList.remove('open'); });
     window.addEventListener('beforeunload', () => { if (this.dirty) proj.idbSet('autosave', proj.serialize(this.project)); });
     window.addEventListener('resize', () => { if ($('#dock').classList.contains('open')) this.showDock($('#dock').dataset.tab); });
@@ -756,7 +768,7 @@ class App {
       else if (k === 'a' && e.shiftKey) { e.preventDefault(); const m = this._mouse || { x: innerWidth / 2, y: innerHeight / 2 }; this.openAddMenu(m.x, m.y); }
       else if (k === 'home') { this.engine.rewind(); }
       else if (k === 'f') this.editor.frameAll();
-      else if (k === 'escape') { this.closeAddMenu(); this.hideDock(); $('#help').classList.remove('open'); }
+      else if (k === 'escape') { this.closeAddMenu(); this.hideDock(); this.toggleLeft(false); $('#help').classList.remove('open'); }
       else if (k === '?') $('#help').classList.toggle('open');
     });
     window.addEventListener('pointermove', (e) => (this._mouse = { x: e.clientX, y: e.clientY }), { passive: true });
