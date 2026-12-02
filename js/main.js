@@ -113,6 +113,7 @@ class App {
   }
 
   structureChanged() {
+    proj.pruneTracks(this.project);
     this.editor.refreshDriven();
     this.editor.drawLinks();
     this.engine.rebuild();
@@ -1111,7 +1112,8 @@ class App {
       const def = n.module && this.project.modules[n.module];
       const extra = n.type === 'group' ? '<button class="btn sm" data-a="enter">Enter (Tab)</button><button class="btn sm" data-a="ungroup">Ungroup</button>'
         + (def ? '<button class="btn sm" data-a="unique" title="Give this copy its own contents, unlinked from the module">Make unique</button>' : '<button class="btn sm" data-a="module" title="Turn this group into a linked module: copies you paste or add from the Modules list share their contents">Make module</button>') : '';
-      const track = !this.editor.path.length && ['trigger', 'stepseq', 'pianoroll', 'sampler', 'osc', 'wavetable', 'gs_out', 'granular'].includes(n.type) && !this.project.song.tracks.some((t) => t.node === n.id) ? '<button class="btn sm" data-a="track">Add to arrangement</button>' : '';
+      const fid = this.editor.fid(n);
+      const track = ['trigger', 'stepseq', 'pianoroll', 'sampler', 'osc', 'wavetable', 'gs_out', 'granular'].includes(n.type) && !this.project.song.tracks.some((t) => t.node === fid) ? '<button class="btn sm" data-a="track">Add to arrangement</button>' : '';
       const sedit = n.params.sample ? '<button class="btn sm" data-a="sample">Edit sample</button>' : '';
       box.innerHTML = `<div class="ins-title" style="--cat:${c.color}"><span class="sw"></span>${T.title}<span class="c">${c.label}</span></div><p>${T.desc || ''}</p><div class="ins-btns">${extra}${track}${sedit}<button class="btn sm" data-a="preset">Save as preset</button></div>`;
       if (def) {
@@ -1149,7 +1151,7 @@ class App {
         if (a === 'ungroup') this.editor.ungroup(n);
         if (a === 'module') this.editor.makeModule(n);
         if (a === 'unique') this.editor.makeUnique(n);
-        if (a === 'track') { this.arr.addTrack(n.id); this.showDock('song'); }
+        if (a === 'track') { this.arr.addTrack(fid); this.showDock('song'); }
         if (a === 'sample') this.openSampleEditor(n.params.sample);
       }));
     }

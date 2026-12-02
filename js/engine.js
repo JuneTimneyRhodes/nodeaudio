@@ -182,7 +182,7 @@ export function makeAllocator(V) {
 
 // ---------------------------------------------------------------- song
 
-/** Clip windows for a node on the arrangement, in seconds. */
+/** Clip windows for a node (by flattened id) on the arrangement, in seconds. */
 export function clipsFor(project, nodeId) {
   const song = project.song;
   if (!song || !song.enabled) return null;
@@ -267,7 +267,6 @@ function compile(ctx, project, g, opts) {
   const linksInto = (id, port) => g.links.filter((l) => l.to.node === id && l.to.port === port);
   const clipCache = new Map();
   const clipsOf = (n) => {
-    if (n.id.includes('/')) return null; // only root-level nodes live on the arrangement
     if (!clipCache.has(n.id)) clipCache.set(n.id, clipsFor(project, n.id));
     return clipCache.get(n.id);
   };

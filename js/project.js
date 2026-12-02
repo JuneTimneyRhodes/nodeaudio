@@ -49,8 +49,7 @@ export function migrate(p) {
   linkModules(out);
   out.samples = p.samples || [];
   out.song = { ...emptySong(), ...(p.song || {}) };
-  const ids = new Set(out.nodes.map((n) => n.id));
-  out.song.tracks = out.song.tracks.filter((t) => ids.has(t.node));
+  pruneTracks(out); // tracks name nodes by flattened id, so a track can live inside a group
   const tids = new Set(out.song.tracks.map((t) => t.id));
   out.song.clips = out.song.clips.filter((c) => tids.has(c.track));
   return out;
@@ -131,6 +130,35 @@ export function instancesOf(p, id) {
   const out = [];
   forEachGraph(p, (g) => { for (const n of g.nodes) if (n.type === 'group' && n.module === id) out.push({ node: n, graph: g }); });
   return out;
+}
+
+/**
+ * Every playable node in the project by flattened id ("<groupId>/…/<id>", the ids the
+ * engine and the arrangement use): fid -> {node, path: [enclosing group nodes]}.
+ * Each module instance contributes its own fids.
+ */
+export function nodeIndex(p) {
+  const out = new Map();
+  const walk = (g, prefix, path, mods) => {
+    for (const n of g.nodes) {
+      if (n.type === 'group') {
+        if (n.module && mods.includes(n.module)) continue;
+        if (n.data) walk(n.data, prefix + n.id + '/', [...path, n], n.module ? [...mods, n.module] : mods);
+      } else out.set(prefix + n.id, { node: n, path });
+    }
+  };
+  walk(p, '', [], []);
+  return out;
+}
+
+/** Drop arrangement tracks (and their clips) whose node no longer exists. */
+export function pruneTracks(p) {
+  const idx = nodeIndex(p), song = p.song;
+  const gone = new Set(song.tracks.filter((t) => !idx.has(t.node)).map((t) => t.id));
+  if (!gone.size) return false;
+  song.tracks = song.tracks.filter((t) => !gone.has(t.id));
+  song.clips = song.clips.filter((c) => !gone.has(c.track));
+  return true;
 }
 
 /** A deep copy of a graph whose instances are re-linked to project p. */

@@ -2,7 +2,7 @@
 
 import { TYPES, CATEGORIES, inputsOf, outputsOf, noteName, wavetablePreview, curveOf, toNorm, fromNorm, quant, knobValue, knobbable, defaultRange } from './nodes.js';
 import { knobValues } from './engine.js';
-import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph } from './project.js';
+import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph, nodeIndex, pruneTracks } from './project.js';
 import { Viz } from './visualizer.js';
 
 const SVG_OFF = 50000; // the wire layer is a huge SVG offset by this much, so hit-testing works everywhere
@@ -783,10 +783,7 @@ export class Editor {
     const ids = new Set(sel.map((n) => n.id));
     if (G.links.some((l) => ids.has(l.to.node) && !ids.has(l.from.node) && G.nodes.some((n) => n.id === l.from.node && n.type === 'group_ctl')))
       return this.app.toast('A knob of this group drives some of these nodes: remove those knob wires first (a knob can’t reach into a new group)', 'err');
-    if (!this.path.length) {
-      const lost = this.P.song.tracks.filter((t) => ids.has(t.node)).length;
-      if (lost && !confirm(`${lost} of these nodes ${lost > 1 ? 'are arrangement tracks' : 'is an arrangement track'}. Grouping removes ${lost > 1 ? 'those tracks and their clips' : 'that track and its clips'}. Group anyway?`)) return;
-    }
+    const before = nodeIndex(this.P);
     const byId = new Map(G.nodes.map((n) => [n.id, n]));
     const inner = G.links.filter((l) => ids.has(l.from.node) && ids.has(l.to.node));
     const inbound = G.links.filter((l) => !ids.has(l.from.node) && ids.has(l.to.node));
@@ -825,9 +822,10 @@ export class Editor {
     group.data = data;
     G.nodes = [...G.nodes.filter((n) => !ids.has(n.id)), group];
     G.links = [...G.links.filter((l) => !ids.has(l.from.node) && !ids.has(l.to.node)), ...ext];
-    if (!this.path.length) {
-      const song = this.P.song, gone = song.tracks.filter((t) => ids.has(t.node)).map((t) => t.id);
-      song.tracks = song.tracks.filter((t) => !gone.includes(t.id)); song.clips = song.clips.filter((c) => !gone.includes(c.track));
+    // tracks on the grouped nodes follow them into the group (in every copy, inside a module)
+    for (const t of this.P.song.tracks) {
+      const e = before.get(t.node);
+      if (e && ids.has(e.node.id) && sel.includes(e.node)) t.node = t.node.slice(0, t.node.length - e.node.id.length) + group.id + '/' + e.node.id;
     }
     this.sel = new Set([group.id]);
     this.render();
@@ -939,6 +937,7 @@ export class Editor {
     const knobIn = G.links.filter((l) => l.to.node === group.id && l.to.port.startsWith('m:'));
     const lostMod = knobIn.filter((l) => !isCtl(l.from.node)).length;
     if (lostMod && !confirm(`${lostMod} wire${lostMod > 1 ? 's' : ''} into this group's knob sockets will be removed (the knobs go away with the group). Ungroup anyway?`)) return;
+    const before = nodeIndex(this.P);
     const d = group.module ? copyGraph(this.P, group.data) : group.data; // never pull a module's own nodes out
     const gi = d.nodes.find((n) => n.type === 'group_in'), go = d.nodes.find((n) => n.type === 'group_out'), ctl = d.nodes.find((n) => n.type === 'group_ctl');
     const rewired = [];
@@ -973,6 +972,11 @@ export class Editor {
       for (const l of d.links.filter((x) => go && x.to.node === go.id && x.to.port === e.from.port)) links.push({ id: uid('l'), from: { ...l.from }, to: { ...e.to } });
     G.nodes = [...G.nodes.filter((n) => n !== group), ...inner];
     G.links = [...G.links.filter((l) => l.from.node !== group.id && l.to.node !== group.id), ...links];
+    // tracks inside the group come out with its nodes
+    for (const t of this.P.song.tracks) {
+      const e = before.get(t.node), i = e ? e.path.indexOf(group) : -1;
+      if (i >= 0) { const seg = t.node.split('/'); seg.splice(i, 1); t.node = seg.join('/'); }
+    }
     this.sel = new Set(inner.map((n) => n.id));
     this.render();
     this.app.structureChanged();
@@ -993,12 +997,7 @@ export class Editor {
     const G = this.G;
     G.nodes = G.nodes.filter((n) => !this.sel.has(n.id));
     G.links = G.links.filter((l) => !this.sel.has(l.from.node) && !this.sel.has(l.to.node));
-    if (!this.path.length) {
-      const song = this.P.song;
-      const gone = song.tracks.filter((t) => this.sel.has(t.node)).map((t) => t.id);
-      song.tracks = song.tracks.filter((t) => !gone.includes(t.id));
-      song.clips = song.clips.filter((c) => !gone.includes(c.track));
-    }
+    pruneTracks(this.P); // tracks on deleted nodes (or inside deleted groups) go with them
     for (const id of this.sel) { const el = this.nodeEls.get(id); el && el.remove(); this.nodeEls.delete(id); this.widgets.delete(id); }
     this.sel.clear();
     this.refreshSelection();
