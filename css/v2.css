@@ -206,3 +206,5 @@ h3 { display: flex; align-items: center; }
 .node.module header .title::after { content: '⧉'; margin-left: 6px; color: #5ef2d0; font-size: 11px; }
 .crumbs button.mod { color: #5ef2d0; }
 .crumbs .mod-note { margin-left: 8px; padding: 2px 8px; border-radius: 6px; font-size: 11px; color: #071510; background: #5ef2d0; white-space: nowrap; }
+.pal-item .lib-badge { font-size: 9px; text-transform: uppercase; letter-spacing: .05em; color: #071510; background: #ffb547; border-radius: 4px; padding: 0 4px; margin-left: 6px; }
+.lib-row .lib-msg { margin: 2px 0 0; font-size: 11.5px; }

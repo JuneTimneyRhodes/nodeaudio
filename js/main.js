@@ -11,6 +11,7 @@ import { LiveInput } from './live.js';
 import { Recorder } from './recorder.js';
 import { TEMPLATES } from './templates.js';
 import { FACTORY, loadUserPresets, saveUserPresets } from './presets.js';
+import { loadLibrary, saveLibrary, packModule, addFromLibrary, updateFromLibrary, libStatus, markSynced, mergeEntries, LIB_FORMAT } from './library.js';
 import { encodeProject, decodeHash } from './share.js';
 import { codegen, codegenFile, funcName } from './gamesynth.js';
 import { makeZip, encodeWav } from './wav.js';
@@ -35,6 +36,7 @@ class App {
     this.recArm = false;
     this.pendingRec = new Map();
     this.userPresets = [];
+    this.library = [];             // module library entries (js/library.js)
     this.editor = new Editor(this, $('#canvas'));
     this.roll = new PianoRoll(this, $('#pianoroll'));
     this.arr = new Arrangement(this, $('#arrangement'));
@@ -75,6 +77,8 @@ class App {
     }
     this.userPresets = await loadUserPresets();
     this.renderPresets();
+    this.library = await loadLibrary();
+    this.renderModules();
     this.registerSW();
   }
 
@@ -381,7 +385,11 @@ class App {
     for (const f of files) {
       if (/\.json$/i.test(f.name)) {
         const text = await f.text();
-        try { const j = JSON.parse(text); if (j.format === 'nodeaudio-presets') { await this.importPresets(j); continue; } } catch {}
+        try {
+          const j = JSON.parse(text);
+          if (j.format === 'nodeaudio-presets') { await this.importPresets(j); continue; }
+          if (j.format === LIB_FORMAT) { await this.importLibrary(j); continue; }
+        } catch {}
         await this.openFile(f); return;
       }
       if (/^(audio|video)\//.test(f.type) || /\.(wav|mp3|ogg|flac|m4a|aiff?|webm|opus|mp4|mov)$/i.test(f.name)) {
@@ -575,16 +583,23 @@ class App {
     });
   }
   // ---------------------------------------------------------------- modules
-  /** The project's linked modules: click or drag to add a copy. */
+  /** The project's linked modules and the library: click or drag to add a copy. */
   renderModules() {
     const box = $('#modules');
     if (!box) return;
     const mods = Object.values(this.project.modules || {});
-    if (!mods.length) { box.innerHTML = '<div class="empty">Select a group and pick <b>Make module</b>. Every copy of a module shares its contents; each copy keeps its own knob settings.</div>'; return; }
-    box.innerHTML = mods.map((m) => {
+    const libIds = new Set(mods.map((m) => m.libId).filter(Boolean));
+    let html = '<div class="pal-cat" style="--cat:#5ef2d0">In this project</div>';
+    html += mods.length ? mods.map((m) => {
       const uses = proj.instancesOf(this.project, m.id).length;
-      return `<div class="pal-item preset module" draggable="true" data-m="${esc(m.id)}" style="--cat:#5ef2d0" title="Click or drag onto the canvas to add a linked copy"><span class="sw"></span><span class="nm">${esc(m.name)}</span><span class="uses">${uses}×</span>${uses ? '' : '<button class="x" title="Remove this unused module">✕</button>'}</div>`;
-    }).join('');
+      const st = libStatus(m, this.libEntry(m));
+      const badge = st === 'newer' || st === 'diverged' ? '<span class="lib-badge" title="The library has a newer version: select a copy to update">update</span>' : '';
+      return `<div class="pal-item preset module" draggable="true" data-m="${esc(m.id)}" style="--cat:#5ef2d0" title="Click or drag onto the canvas to add a linked copy"><span class="sw"></span><span class="nm">${esc(m.name)}</span>${badge}<span class="uses">${uses}×</span>${uses ? '' : '<button class="x" title="Remove this unused module">✕</button>'}</div>`;
+    }).join('') : '<div class="empty">Select a group and pick <b>Make module</b>. Every copy of a module shares its contents; each copy keeps its own knob settings.</div>';
+    html += '<div class="pal-cat" style="--cat:#5ef2d0">Library</div>';
+    html += this.library.length ? this.library.map((e, i) => `<div class="pal-item preset lib" draggable="true" data-i="${i}" style="--cat:#5ef2d0" title="Saved in this browser, usable in any project. Click or drag to add a copy${e.samples && e.samples.length ? ` (brings ${e.samples.length} sample${e.samples.length > 1 ? 's' : ''})` : ''}"><span class="sw"></span><span class="nm">${esc(e.name)}</span><span class="uses">v${e.rev}${libIds.has(e.libId) ? ' · here' : ''}</span><button class="x" title="Delete from the library">✕</button></div>`).join('')
+      : '<div class="empty">Select a module copy and pick <b>Save to library</b> to use it in other projects.</div>';
+    box.innerHTML = html;
     box.querySelectorAll('.module').forEach((it) => {
       const id = it.dataset.m;
       it.addEventListener('click', (e) => {
@@ -594,6 +609,82 @@ class App {
       });
       it.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-nodeaudio-module', id));
     });
+    box.querySelectorAll('.lib').forEach((it) => {
+      const entry = this.library[+it.dataset.i];
+      it.addEventListener('click', async (e) => {
+        if (e.target.closest('.x')) {
+          if (!confirm(`Delete “${entry.name}” from the library? Projects that use it keep their copy.`)) return;
+          this.library = this.library.filter((x) => x !== entry);
+          await saveLibrary(this.library);
+          this.renderModules();
+          return;
+        }
+        const r = $('#canvas').getBoundingClientRect();
+        this.addLibraryModule(entry, this.editor.toWorld(r.left + r.width / 2 - 110, r.top + r.height / 2 - 80));
+      });
+      it.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-nodeaudio-lib', entry.libId));
+    });
+    $('#module-btns').innerHTML = '<button class="link" data-a="imp" title="Import modules (.json)">Import</button><button class="link" data-a="exp" title="Export your library">Export</button>';
+    $('#module-btns [data-a="imp"]').onclick = () => $('#file-open').click();
+    $('#module-btns [data-a="exp"]').onclick = () => this.exportLibrary();
+  }
+
+  libEntry(def) { return def && def.libId ? this.library.find((e) => e.libId === def.libId) : null; }
+
+  /** Decode samples a module brought along, so its samplers sound right away. */
+  async addSamples(list) {
+    if (!list.length) return;
+    await Promise.all(list.map((s) => this.engine.decode(s.id, proj.b64ToBytes(s.data)).catch((e) => this.toast(`Could not decode ${s.name}: ${e.message}`, 'err'))));
+    this.sampleChanged();
+    this.toast(`Added ${list.length} sample${list.length > 1 ? 's' : ''} the module plays`);
+  }
+
+  async addLibraryModule(entry, at) {
+    const { id, samples, existing } = addFromLibrary(this.project, entry);
+    await this.addSamples(samples);
+    const n = this.editor.addInstance(id, at);
+    if (!n && !existing) this.commit(); // could not place it here; keep the imported module anyway
+    if (existing && libStatus(this.project.modules[id], entry) === 'newer') this.toast(`The library has a newer “${entry.name}”: select a copy and pick Update`);
+  }
+
+  async saveToLibrary(defId) {
+    const def = this.project.modules[defId];
+    const prev = this.libEntry(def);
+    if (prev && (prev.rev || 0) > (def.libRev || 0) && !confirm(`The library's “${prev.name}” (v${prev.rev}) is newer than this project's (v${def.libRev || 0}). Overwrite it with this one?`)) return;
+    const entry = packModule(this.project, defId, prev);
+    markSynced(def, entry);
+    this.library = prev ? this.library.map((e) => (e === prev ? entry : e)) : [...this.library, entry];
+    await saveLibrary(this.library);
+    this.commit();
+    this.renderModules();
+    this.onSelection();
+    this.toast(`Saved “${entry.name}” to the library (v${entry.rev})${entry.samples.length ? ` with ${entry.samples.length} sample${entry.samples.length > 1 ? 's' : ''}` : ''}`);
+  }
+
+  async updateFromLibrary(defId) {
+    const def = this.project.modules[defId], entry = this.libEntry(def);
+    if (!entry) return;
+    if (libStatus(def, entry) === 'diverged' && !confirm(`“${def.name}” was changed in this project since it was saved. Updating replaces those changes with the library's v${entry.rev}. Continue?`)) return;
+    const samples = updateFromLibrary(this.project, defId, entry);
+    await this.addSamples(samples);
+    this.editor.reresolvePath();
+    this.editor.render();
+    this.structureChanged();
+    this.onSelection();
+    this.toast(`Updated “${entry.name}” to v${entry.rev}`);
+  }
+
+  exportLibrary() {
+    if (!this.library.length) return this.toast('The module library is empty', 'err');
+    proj.download(new Blob([JSON.stringify({ format: LIB_FORMAT, entries: this.library })], { type: 'application/json' }), 'nodeaudio_modules.json');
+  }
+
+  async importLibrary(j) {
+    const { list, changed } = mergeEntries(this.library, j.entries || []);
+    this.library = list;
+    await saveLibrary(list);
+    this.renderModules();
+    this.toast(changed ? `Imported ${changed} module${changed > 1 ? 's' : ''} into the library` : 'Nothing new: the library already has those modules');
   }
 
   async savePreset() {
@@ -720,6 +811,8 @@ class App {
       const clip = e.dataTransfer.getData('application/x-nodeaudio-clip');
       const mod = e.dataTransfer.getData('application/x-nodeaudio-module');
       if (mod) return void this.editor.addInstance(mod, at);
+      const lib = e.dataTransfer.getData('application/x-nodeaudio-lib');
+      if (lib) { const entry = this.library.find((x) => x.libId === lib); if (entry) this.addLibraryModule(entry, at); return; }
       if (type) return void this.editor.addNode(type, at);
       if (sid) return void this.addSampler(sid, at);
       if (clip) return void this.editor.paste(clip, at);
@@ -1027,6 +1120,15 @@ class App {
         i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') i.blur(); });
         i.addEventListener('change', () => { def.name = i.value.trim() || def.name; this.commit(); this.renderModules(); this.editor.renderCrumbs(); });
         box.appendChild(f);
+        const entry = this.libEntry(def), st = libStatus(def, entry);
+        const lib = document.createElement('div');
+        lib.className = 'sock-ed lib-row';
+        const msg = { none: 'Not in the library.', gone: 'Deleted from the library.', same: `In the library (v${def.libRev}).`, edited: `Changed since library v${def.libRev}.`, newer: `The library has v${entry && entry.rev} (this is v${def.libRev}).`, diverged: `Changed here, and the library has v${entry && entry.rev}.` }[st];
+        lib.innerHTML = `<div class="sock-ed-h">Library</div><p class="lib-msg">${esc(msg)}</p><div class="ins-btns">`
+          + (st === 'none' || st === 'gone' || st === 'edited' || st === 'diverged' ? `<button class="btn sm" data-l="save">${st === 'edited' || st === 'diverged' ? 'Save changes to library' : 'Save to library'}</button>` : '')
+          + (st === 'newer' || st === 'diverged' ? `<button class="btn sm accent" data-l="update">Update to v${entry.rev}</button>` : '') + '</div>';
+        lib.querySelectorAll('[data-l]').forEach((b) => b.addEventListener('click', () => (b.dataset.l === 'save' ? this.saveToLibrary(n.module) : this.updateFromLibrary(n.module))));
+        box.appendChild(lib);
       }
       const grp = n.type === 'group' ? n : ['group_in', 'group_out', 'group_ctl'].includes(n.type) ? this.editor.parent : null;
       if (grp) this.renderSocketEditor(box, grp, { group_in: ['in'], group_out: ['out'], group_ctl: ['macro'] }[n.type] || ['in', 'out', 'macro']);
