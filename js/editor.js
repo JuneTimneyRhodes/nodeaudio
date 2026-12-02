@@ -205,7 +205,7 @@ export class Editor {
     row.dataset.knob = m.key;
     const spec = { key: m.key, label: escapeHtml(m.label), type: 'number', min: 0, max: 1, step: 0.001, def: m.def != null ? m.def : 0.5 };
     const fid = where === 'ctl' ? this.prefix.slice(0, -1) : this.fid(group);
-    const drv = where === 'face' && this.drivenMap().get(group.id + '|m:' + m.key);
+    const drv = where === 'face' ? this.drivenMap().get(group.id + '|m:' + m.key) : this.heldFromOutside(group, m);
     const knob = { id: group.id, type: '__knob', params: drv ? { ...group.values } : group.values, group, fid };
     if (where === 'face') row.innerHTML = `<i class="sock audio mod" data-dir="in" data-port="m:${m.key}" data-type="audio" data-param="1" data-node="${group.id}" title="Modulate ${escapeHtml(m.label)}"></i>`;
     const f = this.field(knob, spec);
@@ -216,6 +216,16 @@ export class Editor {
     }
     if (drv) this.markDriven(row, f, knob, m.key, null, drv, group);
     return row;
+  }
+
+  /** Inside a group: is its knob m held by a knob of the group around it? -> {link, macro} */
+  heldFromOutside(group, m) {
+    if (this.path.length < 2 || this.path[this.path.length - 1] !== group) return null;
+    const outer = this.path[this.path.length - 2], og = outer.data;
+    const ctl = og.nodes.find((n) => n.type === 'group_ctl');
+    const link = ctl && og.links.find((l) => l.from.node === ctl.id && l.to.node === group.id && l.to.port === 'm:' + m.key);
+    const macro = link && (outer.data.macros || []).find((x) => x.key === link.from.port);
+    return macro ? { link, macro, outer } : null;
   }
 
   /** Knob wires in the open graph: "<nodeId>|<port>" -> {link, macro}. */
@@ -247,7 +257,7 @@ export class Editor {
     if (!this.parent || !this.drivenRows) return;
     const kv = knobValues(this.parent);
     for (const d of this.drivenRows) {
-      const k = kv[d.drv.macro.key];
+      const k = d.drv.outer ? knobValues(d.drv.outer)[d.drv.macro.key] : kv[d.drv.macro.key];
       if (k == null) continue;
       d.view.params[d.key] = knobValue(d.spec, d.drv.link.range || defaultRange(d.target, d.drv.link.to.port), k);
       d.f._sync && d.f._sync();
@@ -281,6 +291,25 @@ export class Editor {
     return m;
   }
 
+  /** Leave a knob's target where the knob put it (when the knob or its wire goes away). */
+  bakeKnob(t, port, range, k) {
+    if (k == null || !t) return;
+    if (t.type === 'group' && port.startsWith('m:')) { t.values ||= {}; t.values[port.slice(2)] = knobValue(null, range, k); return; }
+    const spec = TYPES[t.type] && TYPES[t.type].params.find((p) => 'p:' + p.key === port);
+    if (spec) t.params[spec.key] = knobValue(spec, range, k);
+  }
+
+  /** Bake then forget knob wires of the open graph (they are about to be removed). */
+  bakeKnobLinks(links, group = this.parent) {
+    if (!group) return;
+    const kv = knobValues(group);
+    for (const l of links) {
+      const t = this.G.nodes.find((n) => n.id === l.to.node);
+      if (t) this.bakeKnob(t, l.to.port, l.range || defaultRange(t, l.to.port), kv[l.from.port]);
+    }
+  }
+  isKnobLink(l, G = this.G) { return G.nodes.some((n) => n.id === l.from.node && n.type === 'group_ctl'); }
+
   /** Make a parameter of a node in the open group a knob on the group's face. */
   exposeParam(n, key) {
     const group = this.parent;
@@ -301,7 +330,7 @@ export class Editor {
     if (!spec || !knobbable(spec)) return;
     const drv = this.drivenMap().get(n.id + '|p:' + key);
     const items = drv
-      ? [[`Remove from the “${drv.macro.label}” knob`, () => { this.G.links = this.G.links.filter((l) => l !== drv.link); this.app.structureChanged(); }]]
+      ? [[`Remove from the “${drv.macro.label}” knob`, () => { this.bakeKnobLinks([drv.link]); this.G.links = this.G.links.filter((l) => l !== drv.link); this.app.structureChanged(); }]]
       : this.parent ? [[`Expose “${spec.label}” as a group knob`, () => this.exposeParam(n, key)]]
       : [[`Group this node (Ctrl G) to expose “${spec.label}” as a knob`, null]];
     popMenu(cx, cy, items);
@@ -697,12 +726,15 @@ export class Editor {
       if (target) {
         const f = from.reverse ? { node: target.dataset.node, port: target.dataset.port } : { node: from.node, port: from.port };
         const t = from.reverse ? { node: from.node, port: from.port } : { node: target.dataset.node, port: target.dataset.port };
-        this.app.connect(f, t);
+        this.app.connect(f, t, false, detached ? { range: detached.range, was: detached.to } : {});
       } else if (!detached && from.type !== 'any' && from.type !== 'ctl' && ev.target.closest && !ev.target.closest('.node')) {
         // dropped on empty canvas: offer to create a node and connect it
         this.app.openAddMenu(ev.clientX, ev.clientY, { from, });
         this.app.structureChanged();
-      } else this.app.structureChanged(); // a detached wire was dropped: it stays removed
+      } else {
+        if (detached && this.isKnobLink(detached)) this.bakeKnobLinks([detached]);
+        this.app.structureChanged(); // a detached wire was dropped: it stays removed
+      }
     };
     window.addEventListener('pointermove', mv);
     window.addEventListener('pointerup', up);
@@ -749,6 +781,8 @@ export class Editor {
     const sel = G.nodes.filter((n) => this.sel.has(n.id) && !TYPES[n.type].internal);
     if (!sel.length) return;
     const ids = new Set(sel.map((n) => n.id));
+    if (G.links.some((l) => ids.has(l.to.node) && !ids.has(l.from.node) && G.nodes.some((n) => n.id === l.from.node && n.type === 'group_ctl')))
+      return this.app.toast('A knob of this group drives some of these nodes: remove those knob wires first (a knob can’t reach into a new group)', 'err');
     if (!this.path.length) {
       const lost = this.P.song.tracks.filter((t) => ids.has(t.node)).length;
       if (lost && !confirm(`${lost} of these nodes ${lost > 1 ? 'are arrangement tracks' : 'is an arrangement track'}. Grouping removes ${lost > 1 ? 'those tracks and their clips' : 'that track and its clips'}. Group anyway?`)) return;
@@ -875,7 +909,12 @@ export class Editor {
     } else if (op === 'delete' && dir === 'macro') {
       list.splice(i, 1);
       const d = group.data, ctl = d.nodes.find((n) => n.type === 'group_ctl');
-      if (ctl) d.links = d.links.filter((l) => !(l.from.node === ctl.id && l.from.port === key));
+      if (ctl) {
+        const gone = d.links.filter((l) => l.from.node === ctl.id && l.from.port === key);
+        const kv = knobValues(group);
+        for (const l of gone) { const t = d.nodes.find((n) => n.id === l.to.node); this.bakeKnob(t, l.to.port, l.range || defaultRange(t, l.to.port), kv[key]); }
+        d.links = d.links.filter((l) => !gone.includes(l));
+      }
       for (const { graph: g, node: h } of this.holders(group)) {
         g.links = g.links.filter((l) => !(l.to.node === h.id && l.to.port === 'm:' + key));
         if (h.values) delete h.values[key];
@@ -896,18 +935,30 @@ export class Editor {
   ungroup(group) {
     const G = this.G;
     if (!group || group.type !== 'group') return;
+    const isCtl = (id) => G.nodes.some((n) => n.id === id && n.type === 'group_ctl');
+    const knobIn = G.links.filter((l) => l.to.node === group.id && l.to.port.startsWith('m:'));
+    const lostMod = knobIn.filter((l) => !isCtl(l.from.node)).length;
+    if (lostMod && !confirm(`${lostMod} wire${lostMod > 1 ? 's' : ''} into this group's knob sockets will be removed (the knobs go away with the group). Ungroup anyway?`)) return;
     const d = group.module ? copyGraph(this.P, group.data) : group.data; // never pull a module's own nodes out
     const gi = d.nodes.find((n) => n.type === 'group_in'), go = d.nodes.find((n) => n.type === 'group_out'), ctl = d.nodes.find((n) => n.type === 'group_ctl');
+    const rewired = [];
     if (ctl) {
-      // the knobs go away with the group: leave each driven parameter where its knob had it
-      const kv = knobValues(group);
+      // the knobs go away with the group: leave each driven parameter where its knob had it.
+      // A knob an outer knob holds sits where that one puts it, and the outer knob takes
+      // over its wires directly (ranges composed, so nothing moves).
+      const kv = knobValues(group), pk = this.parent ? knobValues(this.parent) : {};
+      for (const e of knobIn) if (isCtl(e.from.node) && pk[e.from.port] != null) kv[e.to.port.slice(2)] = knobValue(null, e.range || { min: 0, max: 1 }, pk[e.from.port]);
       for (const l of d.links) {
         if (l.from.node !== ctl.id || kv[l.from.port] == null) continue;
         const t = d.nodes.find((n) => n.id === l.to.node);
         if (!t) continue;
         const range = l.range || defaultRange(t, l.to.port);
-        if (t.type === 'group' && l.to.port.startsWith('m:')) { t.values ||= {}; t.values[l.to.port.slice(2)] = knobValue(null, range, kv[l.from.port]); }
-        else { const spec = TYPES[t.type].params.find((p) => 'p:' + p.key === l.to.port); if (spec) t.params[spec.key] = knobValue(spec, range, kv[l.from.port]); }
+        const spec = t.type === 'group' ? null : TYPES[t.type].params.find((p) => 'p:' + p.key === l.to.port);
+        this.bakeKnob(t, l.to.port, range, kv[l.from.port]);
+        for (const e of knobIn) if (isCtl(e.from.node) && e.to.port === 'm:' + l.from.port) {
+          const o = e.range || { min: 0, max: 1 };
+          rewired.push({ id: uid('l'), from: { ...e.from }, to: { ...l.to }, range: { min: knobValue(spec, range, o.min), max: knobValue(spec, range, o.max) } });
+        }
       }
       d.links = d.links.filter((l) => l.from.node !== ctl.id);
     }
@@ -915,7 +966,7 @@ export class Editor {
     const xs = inner.map((n) => n.x), ys = inner.map((n) => n.y);
     const ox = group.x - (Math.min(...xs, 0) + Math.max(...xs, 0)) / 2, oy = group.y - (Math.min(...ys, 0) + Math.max(...ys, 0)) / 2;
     for (const n of inner) { n.x = Math.round(n.x + ox); n.y = Math.round(n.y + oy); }
-    const links = d.links.filter((l) => (!gi || (l.from.node !== gi.id)) && (!go || l.to.node !== go.id));
+    const links = [...d.links.filter((l) => (!gi || (l.from.node !== gi.id)) && (!go || l.to.node !== go.id)), ...rewired];
     for (const e of G.links.filter((l) => l.to.node === group.id))
       for (const l of d.links.filter((x) => gi && x.from.node === gi.id && x.from.port === e.to.port)) links.push({ id: uid('l'), from: { ...e.from }, to: { ...l.to } });
     for (const e of G.links.filter((l) => l.from.node === group.id))
@@ -930,6 +981,8 @@ export class Editor {
   // ------------------------------------------------------------ edit ops
   deleteSelection() {
     if (this.selLink) {
+      const l = this.G.links.find((x) => x.id === this.selLink);
+      if (l && this.isKnobLink(l)) this.bakeKnobLinks([l]);
       this.G.links = this.G.links.filter((l) => l.id !== this.selLink);
       this.selLink = null;
       this.app.structureChanged();

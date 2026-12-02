@@ -534,7 +534,7 @@ export class Engine {
   }
 
   /** Push one parameter value into a running node. Returns 'rebuilt' if it had to rebuild. */
-  _apply(id, key, value) {
+  _apply(id, key, value, soon = false) {
     const n = this.graph.byId.get(id);
     if (n && GS_TYPES[n.type] && n.type !== 'gs_out') { this.rebuildSoon(); return; }
     const i = this.graph.inst.get(id);
@@ -544,7 +544,7 @@ export class Engine {
     if (r === true) return;
     const p = i.params && i.params[key];
     if (r !== null && p) { setp(p, value, t); return; }
-    if (r === null || (!p && !i.set)) { this.rebuild(); return 'rebuilt'; }
+    if (r === null || (!p && !i.set)) { if (soon) { this.rebuildSoon(); return; } this.rebuild(); return 'rebuilt'; }
   }
 
   /**
@@ -567,7 +567,7 @@ export class Engine {
       if (!n) continue;
       const val = knobValue(d.spec, d.range, v);
       n.params[d.param] = val;
-      if (this._apply(d.id, d.param, val) === 'rebuilt') return;
+      this._apply(d.id, d.param, val, true); // structural params (voices…) rebuild once the knob settles
     }
   }
 

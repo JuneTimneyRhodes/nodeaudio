@@ -147,8 +147,9 @@ class App {
   setParam(node, key, value) {
     if (node.type === '__knob') {
       // a group knob (on the group's face, or on the Controls node inside it)
+      const old = node.params[key];
       node.params[key] = value;
-      if (!this.engine.setKnob(node.fid, key, value)) this.toast('An outer group’s knob holds this knob', 'err');
+      if (!this.engine.setKnob(node.fid, key, value)) { node.params[key] = old; this.toast('An outer group’s knob holds this knob', 'err'); }
       this.editor.updateDriven();
       return;
     }
@@ -164,7 +165,7 @@ class App {
   redrawCues() { for (const n of this.editor.G.nodes) if (n.type === 'gs_out') this.editor.redrawWidgets(n.id); }
   redrawCuesSoon() { clearTimeout(this._rc); this._rc = setTimeout(() => this.redrawCues(), 120); }
 
-  connect(from, to, silent = false) {
+  connect(from, to, silent = false, opts = {}) {
     const G = this.editor.G, parent = this.editor.parent;
     const fromNode = G.nodes.find((n) => n.id === from.node), toNode = G.nodes.find((n) => n.id === to.node);
     if (!fromNode || !toNode || from.node === to.node) return;
@@ -189,7 +190,9 @@ class App {
     const link = { id: proj.uid('l'), from: { ...from }, to: { ...to } };
     if (fs.type === 'ctl') {
       // one knob per parameter: a new knob wire replaces the old one
-      link.range = defaultRange(toNode, to.port);
+      // a knob wire picked up and dropped on the same kind of parameter keeps its range
+      const was = opts.was && G.nodes.find((n) => n.id === opts.was.node);
+      link.range = opts.range && was && was.type === toNode.type && opts.was.port === to.port ? { ...opts.range } : defaultRange(toNode, to.port);
       G.links = G.links.filter((l) => !(l.to.node === to.node && l.to.port === to.port && G.nodes.some((n) => n.id === l.from.node && n.type === 'group_ctl')));
     }
     G.links.push(link);
