@@ -159,3 +159,17 @@ h3 { display: flex; align-items: center; }
 #vizpanel.fs.idle { cursor: none; }
 #vizpanel.fs .vz-wrap { flex: 1; }
 #vizpanel.fs.max { position: fixed; inset: 0; z-index: 90; }
+
+/* inspector: group socket editor */
+.sock-ed { margin-top: 10px; }
+.sock-ed-h { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin-bottom: 4px; }
+.sock-ed-row { display: flex; align-items: center; gap: 4px; margin-bottom: 3px; }
+.sock-ed-row input { flex: 1; min-width: 0; height: 24px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line2); background: #0b0f17; color: #fff; font: inherit; font-size: 12px; }
+.sock-ed-row button { width: 24px; height: 24px; flex: none; border-radius: 6px; border: 1px solid var(--line2); background: #151c2a; color: #d6deec; cursor: pointer; font-size: 11px; }
+.sock-ed-row button:hover:not(:disabled) { border-color: #5ef2d0; color: #fff; }
+.sock-ed-row button:disabled { opacity: .3; cursor: default; }
+.sock-ed-row button[data-op='del']:hover { border-color: #ff5f6e; color: #ff5f6e; }
+.sock-dot { width: 9px; height: 9px; flex: none; border-radius: 50%; border: 2px solid #57d5ff; }
+.sock-dot.notes { border-color: var(--notes); border-radius: 2px; transform: rotate(45deg); }
+.sock-dot.buffer { border-color: #c6f432; border-radius: 2px; }
+.sock-ed .empty { font-size: 11px; }

@@ -1,7 +1,7 @@
 // Node canvas: pan/zoom world, DOM nodes, SVG wires, parameter widgets.
 
 import { TYPES, CATEGORIES, inputsOf, outputsOf, noteName, wavetablePreview } from './nodes.js';
-import { makeNode, uid } from './project.js';
+import { makeNode, uid, forEachGraph } from './project.js';
 import { Viz } from './visualizer.js';
 
 const SVG_OFF = 50000; // the wire layer is a huge SVG offset by this much, so hit-testing works everywhere
@@ -498,7 +498,7 @@ export class Editor {
   _drag(e) {
     e.preventDefault();
     const z = this.P.view.zoom, x0 = e.clientX, y0 = e.clientY;
-    const moving = this.P.nodes.filter((n) => this.sel.has(n.id)).map((n) => ({ n, x: n.x, y: n.y, el: this.nodeEls.get(n.id) }));
+    const moving = this.G.nodes.filter((n) => this.sel.has(n.id)).map((n) => ({ n, x: n.x, y: n.y, el: this.nodeEls.get(n.id) }));
     let moved = false;
     const mv = (ev) => {
       const dx = (ev.clientX - x0) / z, dy = (ev.clientY - y0) / z;
@@ -630,6 +630,10 @@ export class Editor {
     const sel = G.nodes.filter((n) => this.sel.has(n.id) && !TYPES[n.type].internal);
     if (!sel.length) return;
     const ids = new Set(sel.map((n) => n.id));
+    if (!this.path.length) {
+      const lost = this.P.song.tracks.filter((t) => ids.has(t.node)).length;
+      if (lost && !confirm(`${lost} of these nodes ${lost > 1 ? 'are arrangement tracks' : 'is an arrangement track'}. Grouping removes ${lost > 1 ? 'those tracks and their clips' : 'that track and its clips'}. Group anyway?`)) return;
+    }
     const byId = new Map(G.nodes.map((n) => [n.id, n]));
     const inner = G.links.filter((l) => ids.has(l.from.node) && ids.has(l.to.node));
     const inbound = G.links.filter((l) => !ids.has(l.from.node) && ids.has(l.to.node));
@@ -673,6 +677,38 @@ export class Editor {
       song.tracks = song.tracks.filter((t) => !gone.includes(t.id)); song.clips = song.clips.filter((c) => !gone.includes(c.track));
     }
     this.sel = new Set([group.id]);
+    this.render();
+    this.app.structureChanged();
+  }
+
+  /** Every graph in the project that holds `group` (where its outer wires live). */
+  graphsHolding(group) {
+    const out = [];
+    forEachGraph(this.P, (g) => { if (g.nodes.includes(group)) out.push(g); });
+    return out;
+  }
+
+  /**
+   * Edit one of a group's sockets. dir: 'in' | 'out'. op: 'rename' (arg = label),
+   * 'move' (arg = -1 | 1) or 'delete' (also drops the wires on both sides of it).
+   */
+  socketOp(group, dir, key, op, arg) {
+    const list = dir === 'in' ? group.data.inputs : group.data.outputs;
+    const i = list.findIndex((s) => s.key === key);
+    if (i < 0) return;
+    if (op === 'rename') list[i].label = String(arg || '').trim() || list[i].label;
+    else if (op === 'move') {
+      const j = i + arg;
+      if (j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]];
+    } else if (op === 'delete') {
+      list.splice(i, 1);
+      const d = group.data;
+      const rel = d.nodes.find((n) => n.type === (dir === 'in' ? 'group_in' : 'group_out'));
+      if (rel) d.links = d.links.filter((l) => dir === 'in' ? !(l.from.node === rel.id && l.from.port === key) : !(l.to.node === rel.id && l.to.port === key));
+      for (const g of this.graphsHolding(group))
+        g.links = g.links.filter((l) => dir === 'in' ? !(l.to.node === group.id && l.to.port === key) : !(l.from.node === group.id && l.from.port === key));
+    }
     this.render();
     this.app.structureChanged();
   }

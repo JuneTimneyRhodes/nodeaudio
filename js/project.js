@@ -60,6 +60,12 @@ function migrateGraph(g) {
   return { nodes, links: (g.links || []).filter((l) => ids.has(l.from.node) && ids.has(l.to.node)) };
 }
 
+/** Call fn(graph) for a graph and every group graph nested inside it. */
+export function forEachGraph(graph, fn) {
+  fn(graph);
+  for (const n of graph.nodes) if (n.type === 'group' && n.data) forEachGraph(n.data, fn);
+}
+
 export function serialize(p) { return JSON.stringify(p, null, 1); }
 
 /** Graph-only snapshot for undo (samples are append-only and kept out of history). */

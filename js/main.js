@@ -972,6 +972,8 @@ class App {
       const track = !this.editor.path.length && ['trigger', 'stepseq', 'pianoroll', 'sampler', 'osc', 'wavetable', 'gs_out', 'granular'].includes(n.type) && !this.project.song.tracks.some((t) => t.node === n.id) ? '<button class="btn sm" data-a="track">Add to arrangement</button>' : '';
       const sedit = n.params.sample ? '<button class="btn sm" data-a="sample">Edit sample</button>' : '';
       box.innerHTML = `<div class="ins-title" style="--cat:${c.color}"><span class="sw"></span>${T.title}<span class="c">${c.label}</span></div><p>${T.desc || ''}</p><div class="ins-btns">${extra}${track}${sedit}<button class="btn sm" data-a="preset">Save as preset</button></div>`;
+      const grp = n.type === 'group' ? n : (n.type === 'group_in' || n.type === 'group_out') ? this.editor.parent : null;
+      if (grp) this.renderSocketEditor(box, grp, n.type === 'group_in' ? ['in'] : n.type === 'group_out' ? ['out'] : ['in', 'out']);
       box.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
         const a = b.dataset.a;
         if (a === 'enter') this.editor.enter(n);
@@ -982,6 +984,29 @@ class App {
     }
     box.querySelectorAll('[data-a="group"]').forEach((b) => b.addEventListener('click', () => this.editor.groupSelection()));
     box.querySelectorAll('[data-a="preset"]').forEach((b) => b.addEventListener('click', () => this.savePreset()));
+  }
+
+  /** Rename / reorder / delete a group's sockets, appended to the inspector. */
+  renderSocketEditor(box, group, dirs) {
+    for (const dir of dirs) {
+      const list = dir === 'in' ? group.data.inputs : group.data.outputs;
+      const sec = document.createElement('div');
+      sec.className = 'sock-ed';
+      sec.innerHTML = `<div class="sock-ed-h">${dir === 'in' ? 'Inputs' : 'Outputs'}</div>` + (list.length
+        ? list.map((s, i) => `<div class="sock-ed-row" data-k="${esc(s.key)}"><i class="sock-dot ${esc(s.type)}"></i><input value="${esc(s.label)}" spellcheck="false" aria-label="Socket name"><button data-op="up" title="Move up"${i ? '' : ' disabled'}>↑</button><button data-op="down" title="Move down"${i < list.length - 1 ? '' : ' disabled'}>↓</button><button data-op="del" title="Delete socket and its wires">✕</button></div>`).join('')
+        : `<div class="empty">None yet. Inside the group, drag a wire ${dir === 'in' ? 'from Group In’s' : 'to Group Out’s'} + socket.</div>`);
+      sec.querySelectorAll('.sock-ed-row').forEach((row) => {
+        const key = row.dataset.k, inp = row.querySelector('input');
+        inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') inp.blur(); });
+        inp.addEventListener('change', () => this.editor.socketOp(group, dir, key, 'rename', inp.value));
+        row.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+          const op = b.dataset.op;
+          if (op === 'del') this.editor.socketOp(group, dir, key, 'delete');
+          else this.editor.socketOp(group, dir, key, 'move', op === 'up' ? -1 : 1);
+        }));
+      });
+      box.appendChild(sec);
+    }
   }
 
   updateUndo() {
