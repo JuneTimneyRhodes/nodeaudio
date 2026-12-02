@@ -41,11 +41,11 @@ export function migrate(p) {
   Object.assign(out, migrateGraph(p));
   out.modules = {};
   for (const [id, m] of Object.entries(p.modules || {})) {
-    if (!m || !m.graph) continue;
+    if (!okModuleId(id) || !m || !m.graph || !Array.isArray(m.graph.nodes)) continue;
     out.modules[id] = { ...m, id, name: m.name || 'Module', rev: m.rev || 1, graph: { inputs: [], outputs: [], macros: [], ...m.graph, ...migrateGraph(m.graph) } };
   }
   // an instance of a module the file doesn't have becomes an empty plain group
-  forEachGraph(out, (g) => { for (const n of g.nodes) if (n.type === 'group' && n.module && !out.modules[n.module]) { delete n.module; n.data = { nodes: [], links: [], inputs: [], outputs: [], macros: [] }; } });
+  forEachGraph(out, (g) => { for (const n of g.nodes) if (n.type === 'group' && n.module && !moduleOf(out, n.module)) { delete n.module; n.data = { nodes: [], links: [], inputs: [], outputs: [], macros: [] }; } });
   linkModules(out);
   out.samples = p.samples || [];
   out.song = { ...emptySong(), ...(p.song || {}) };
@@ -88,9 +88,13 @@ export function forEachGraph(root, fn) {
 // instances, and JSON (saves, undo, clipboard) never duplicates the graph.
 
 const emptyGraph = () => ({ nodes: [], links: [], inputs: [], outputs: [], macros: [] });
+/** A module id that is safe as a plain-object key (files and links are untrusted). */
+export const okModuleId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id) && id !== '__proto__' && !(id in Object.prototype);
+/** The module definition for an id, if the project really has it (never Object.prototype's). */
+export const moduleOf = (p, id) => (p && p.modules && okModuleId(id) && Object.prototype.hasOwnProperty.call(p.modules, id) ? p.modules[id] : null);
 
 export function linkInstance(p, n) {
-  Object.defineProperty(n, 'data', { configurable: true, enumerable: false, get() { const m = p.modules && p.modules[n.module]; return m ? m.graph : emptyGraph(); } });
+  Object.defineProperty(n, 'data', { configurable: true, enumerable: false, get() { const m = moduleOf(p, n.module); return m ? m.graph : emptyGraph(); } });
 }
 
 /** (Re)attach every instance in the project to its definition (after load, undo, paste). */
@@ -103,7 +107,7 @@ export function linkModules(p) {
 export function moduleContains(p, id, target, seen = new Set()) {
   if (seen.has(id)) return false;
   seen.add(id);
-  const m = p.modules[id];
+  const m = moduleOf(p, id);
   if (!m) return false;
   let hit = false;
   const walk = (g) => { for (const n of g.nodes) { if (hit || n.type !== 'group') continue; if (n.module) { if (n.module === target || moduleContains(p, n.module, target, seen)) hit = true; } else if (n.data) walk(n.data); } };
@@ -117,7 +121,7 @@ export function moduleDeps(p, nodes) {
   const walk = (ns) => {
     for (const n of ns) {
       if (n.type !== 'group') continue;
-      if (n.module) { if (!out.has(n.module) && p.modules[n.module]) { out.add(n.module); walk(p.modules[n.module].graph.nodes); } }
+      if (n.module) { const m = moduleOf(p, n.module); if (!out.has(n.module) && m) { out.add(n.module); walk(m.graph.nodes); } }
       else if (n.data) walk(n.data.nodes);
     }
   };

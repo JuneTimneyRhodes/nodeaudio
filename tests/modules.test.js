@@ -93,3 +93,24 @@ test('copyGraph makes an independent copy with relinked instances', () => {
   assert.notEqual(c, p.modules.m2.graph);
   assert.equal(c.nodes[0].data, p.modules.m1.graph);
 });
+
+test('a cue inside module copies exports once per copy, named after the copy', () => {
+  const p = twoInstances();
+  p.modules.m1.graph.nodes.push(N('cue', 'output', { name: 'hit' }));
+  linkModules(p);
+  const names = flatten(p).nodes.filter((n) => n.type === 'output' && n.id !== 'out').map((n) => n.params.name).sort();
+  assert.deepEqual(names, ['A_hit', 'B_hit']);
+  assert.equal(p.modules.m1.graph.nodes.at(-1).params.name, 'hit', 'the module keeps its own name');
+});
+
+test('module ids from files cannot reach Object.prototype', () => {
+  const j = JSON.parse(serialize(twoInstances()));
+  j.nodes.push({ id: 'evil', type: 'group', x: 0, y: 0, params: { name: 'x' }, module: 'constructor' });
+  j.modules = { ...j.modules, toString: { id: 'toString', graph: { nodes: [] } } };
+  const p = migrate({ ...j, format: FORMAT });
+  assert.ok(!Object.prototype.hasOwnProperty.call(p.modules, 'toString'));
+  const evil = p.nodes.find((n) => n.id === 'evil');
+  assert.equal(evil.module, undefined);
+  assert.ok(Array.isArray(evil.data.nodes));
+  flatten(p);
+});

@@ -47,7 +47,7 @@ export function knobValues(group) {
  */
 export function flatten(graph, prefix = '', knobs = null, acc = null) {
   const root = !acc;
-  acc = acc || { drives: [], driven: new Set(), mods: [] };
+  acc = acc || { drives: [], driven: new Set(), mods: [], names: [] };
   const nodes = [], links = [], relays = new Set();
   const byLocal = new Map(graph.nodes.map((n) => [n.id, n]));
   const ctl = graph.nodes.find((n) => n.type === 'group_ctl');
@@ -76,9 +76,9 @@ export function flatten(graph, prefix = '', knobs = null, acc = null) {
     if (n.type === 'group') {
       if (n.module && acc.mods.includes(n.module)) continue; // a module inside itself: never expand
       const sub = prefix + n.id;
-      if (n.module) acc.mods.push(n.module);
+      if (n.module) { acc.mods.push(n.module); acc.names.push(n.params.name || 'module'); }
       const f = flatten(n.data, sub + '/', { ...knobValues(n), ...(subKnobs.get(n.id) || {}) }, acc);
-      if (n.module) acc.mods.pop();
+      if (n.module) { acc.mods.pop(); acc.names.pop(); }
       nodes.push(...f.nodes); links.push(...f.links);
       f.relays.forEach((r) => relays.add(r));
       const find = (type) => { const x = n.data.nodes.find((y) => y.type === type); return x && sub + '/' + x.id; };
@@ -86,8 +86,10 @@ export function flatten(graph, prefix = '', knobs = null, acc = null) {
     } else if (n.type === 'group_in' || n.type === 'group_out' || n.type === 'group_ctl') {
       relays.add(prefix + n.id);
     } else {
-      const o = over.get(n.id);
-      nodes.push({ ...n, id: prefix + n.id, local: n.id, src: n, srcParams: n.params, params: o ? { ...n.params, ...o } : n.params, ...(o ? { locked: new Set(Object.keys(o)) } : {}) });
+      let o = over.get(n.id);
+      // a cue inside a module copy is that copy's cue: prefix the copies' names so each exports separately
+      if ((n.type === 'output' || n.type === 'gs_out') && acc.names.length) o = { ...o, name: [...acc.names, n.params.name].join('_') };
+      nodes.push({ ...n, id: prefix + n.id, local: n.id, src: n, srcParams: n.params, params: o ? { ...n.params, ...o } : n.params, ...(o ? { locked: new Set(Object.keys(o).filter((k) => k !== 'name')) } : {}) });
     }
   }
   graph.links.forEach((l, i) => {
@@ -574,8 +576,8 @@ export class Engine {
   isActive(params) { const ids = this.graph && this.graph.byParams.get(params); return !!(ids && ids.some((id) => this.graph.active.has(id))); }
   analyserFor(params) { const id = this.idOf(params); const i = id && this.graph.inst.get(id); return i && i.analyser; }
   /** Analysers for a visualiser: a Scope node's (by params), or the master output. */
-  vizSource(params) {
-    if (params) { const id = this.idOf(params), i = id && this.graph.inst.get(id); return i && i.analyser ? { mono: i.analyser, L: i.aL, R: i.aR } : null; }
+  vizSource(params, fid = null) {
+    if (params) { const id = fid && this.graph && this.graph.inst.has(fid) ? fid : this.idOf(params), i = id && this.graph.inst.get(id); return i && i.analyser ? { mono: i.analyser, L: i.aL, R: i.aR } : null; }
     return this.analyser && (this.playing || this.idle) ? { mono: this.analyser, L: this.aL, R: this.aR } : null;
   }
 

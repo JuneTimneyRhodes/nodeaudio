@@ -2,7 +2,7 @@
 
 import { TYPES, CATEGORIES, inputsOf, outputsOf, noteName, wavetablePreview, curveOf, toNorm, fromNorm, quant, knobValue, knobbable, defaultRange } from './nodes.js';
 import { knobValues } from './engine.js';
-import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph, nodeIndex, pruneTracks } from './project.js';
+import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph, nodeIndex, pruneTracks, okModuleId, moduleOf } from './project.js';
 import { Viz } from './visualizer.js';
 
 const SVG_OFF = 50000; // the wire layer is a huge SVG offset by this much, so hit-testing works everywhere
@@ -134,8 +134,8 @@ export class Editor {
     const title = n.type === 'group' ? escapeHtml(n.params.name || 'Group') : T.title;
     const catLabel = n.module ? 'Module' : cat.label.replace(/s$/, '');
     head.innerHTML = `<span class="led"></span><span class="title">${title}</span><span class="cat">${catLabel}</span>`;
-    if (n.module) { el.classList.add('module'); head.title = `Linked module “${(this.P.modules[n.module] || {}).name || ''}”: every copy shares what's inside. Its knobs are per copy.`; }
     head.title = T.desc || '';
+    if (n.module) { el.classList.add('module'); head.title = `Linked module “${(this.P.modules[n.module] || {}).name || ''}”: every copy shares what's inside. Its knobs are per copy.`; }
     if (n.type === 'group') head.addEventListener('dblclick', (e) => { e.stopPropagation(); this.enter(n); });
     el.appendChild(head);
     const body = document.createElement('div');
@@ -962,10 +962,16 @@ export class Editor {
       d.links = d.links.filter((l) => l.from.node !== ctl.id);
     }
     const inner = d.nodes.filter((n) => n !== gi && n !== go && n !== ctl);
+    // copies of one module (or pasted copies of a group) share inner ids: rename clashes
+    const taken = new Set(G.nodes.filter((n) => n !== group).map((n) => n.id)), ren = new Map();
+    for (const n of inner) if (taken.has(n.id)) { const id = uid('n'); ren.set(n.id, id); n.id = id; }
+    if (ren.size) for (const l of d.links) { if (ren.has(l.from.node)) l.from = { ...l.from, node: ren.get(l.from.node) }; if (ren.has(l.to.node)) l.to = { ...l.to, node: ren.get(l.to.node) }; }
+    for (const l of rewired) if (ren.has(l.to.node)) l.to = { ...l.to, node: ren.get(l.to.node) };
     const xs = inner.map((n) => n.x), ys = inner.map((n) => n.y);
     const ox = group.x - (Math.min(...xs, 0) + Math.max(...xs, 0)) / 2, oy = group.y - (Math.min(...ys, 0) + Math.max(...ys, 0)) / 2;
     for (const n of inner) { n.x = Math.round(n.x + ox); n.y = Math.round(n.y + oy); }
-    const links = [...d.links.filter((l) => (!gi || (l.from.node !== gi.id)) && (!go || l.to.node !== go.id)), ...rewired];
+    // wires get fresh ids: copies of a module (or pasted groups) share theirs
+    const links = [...d.links.filter((l) => (!gi || (l.from.node !== gi.id)) && (!go || l.to.node !== go.id)).map((l) => ({ ...l, id: uid('l') })), ...rewired];
     for (const e of G.links.filter((l) => l.to.node === group.id))
       for (const l of d.links.filter((x) => gi && x.from.node === gi.id && x.from.port === e.to.port)) links.push({ id: uid('l'), from: { ...e.from }, to: { ...l.to } });
     for (const e of G.links.filter((l) => l.from.node === group.id))
@@ -975,7 +981,7 @@ export class Editor {
     // tracks inside the group come out with its nodes
     for (const t of this.P.song.tracks) {
       const e = before.get(t.node), i = e ? e.path.indexOf(group) : -1;
-      if (i >= 0) { const seg = t.node.split('/'); seg.splice(i, 1); t.node = seg.join('/'); }
+      if (i >= 0) { const seg = t.node.split('/'); seg.splice(i, 1); if (ren.has(seg[i])) seg[i] = ren.get(seg[i]); t.node = seg.join('/'); }
     }
     this.sel = new Set(inner.map((n) => n.id));
     this.render();
@@ -1018,12 +1024,26 @@ export class Editor {
     if (!clip) return;
     const { nodes, links, modules = {} } = JSON.parse(clip);
     if (!nodes || !nodes.length) return;
+    // a clip from another project (or from before an edit) may carry a module id the project
+    // uses for different contents: paste that one as a separate module
+    const re = {};
+    for (const [id, m] of Object.entries(modules)) {
+      if (!okModuleId(id) || !m || !m.graph) { delete modules[id]; continue; }
+      const have = moduleOf(this.P, id);
+      if (have && JSON.stringify(have.graph) !== JSON.stringify(m.graph)) re[id] = uid('m');
+    }
+    if (Object.keys(re).length) {
+      const fix = (ns) => { for (const n of ns) if (n.type === 'group') { if (n.module && re[n.module]) n.module = re[n.module]; else if (!n.module && n.data) fix(n.data.nodes); } };
+      fix(nodes);
+      for (const m of Object.values(modules)) fix(m.graph.nodes);
+      for (const [o, nid] of Object.entries(re)) { modules[nid] = { ...modules[o], id: nid, libId: undefined, libRev: undefined, libSig: undefined }; delete modules[o]; }
+    }
     // modules the clip needs: keep the project's own copy when it has one
     const used = moduleDeps({ modules: { ...modules, ...this.P.modules } }, nodes);
     const bad = used.find((id) => !this.canPlace(id));
     if (bad) return this.app.toast(`Can't paste “${(this.P.modules[bad] || modules[bad]).name}” inside itself`, 'err');
     let added = false;
-    for (const id of used) if (!this.P.modules[id] && modules[id]) { this.P.modules[id] = JSON.parse(JSON.stringify(modules[id])); added = true; }
+    for (const id of used) if (!moduleOf(this.P, id) && modules[id]) { this.P.modules[id] = JSON.parse(JSON.stringify(modules[id])); added = true; }
     const map = new Map();
     const minX = Math.min(...nodes.map((n) => n.x)), minY = Math.min(...nodes.map((n) => n.y));
     const fresh = nodes.map((n) => {
@@ -1312,7 +1332,7 @@ const WIDGETS = {
     viz.fit(W, H);
     cv.title = 'Double-click to open in the Visualizer panel';
     cv.addEventListener('dblclick', (e) => { e.stopPropagation(); app.openVisualizer(n.params); });
-    w.draw = () => { viz.setMode(n.params.mode === 'spectrum' ? 'bars' : n.params.mode); viz.frame(app.engine.vizSource(n.params)); };
+    w.draw = () => { viz.setMode(n.params.mode === 'spectrum' ? 'bars' : n.params.mode); viz.frame(app.engine.vizSource(n.params, this.fid(n))); };
     w.live = () => w.draw();
     w.draw();
   },
