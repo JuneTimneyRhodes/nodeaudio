@@ -1,6 +1,6 @@
 // App shell: wires project, engine, editor, dock panels and side panels together.
 
-import { TYPES, CATEGORIES, inputsOf, outputsOf, mtof } from './nodes.js';
+import { TYPES, CATEGORIES, inputsOf, outputsOf, mtof, compatible, defaultRange, knobbable } from './nodes.js';
 import { Engine, loopSeconds, songSeconds, timelineSeconds, flatten } from './engine.js';
 import { Editor, drawWave } from './editor.js';
 import { PianoRoll } from './pianoroll.js';
@@ -28,7 +28,7 @@ class App {
     this.project = proj.emptyProject();
     this.history = new proj.History();
     this.engine = new Engine(() => this.project);
-    this.lastRender = new Map();   // output params object -> last render result
+    this.lastRender = new Map();   // output flattened id -> last render result
     this.fileHandle = null;
     this.clipboard = null;
     this.dirty = false;
@@ -107,6 +107,7 @@ class App {
   }
 
   structureChanged() {
+    this.editor.refreshDriven();
     this.editor.drawLinks();
     this.engine.rebuild();
     this.commit();
@@ -137,6 +138,13 @@ class App {
 
   // ---------------------------------------------------------------- graph ops
   setParam(node, key, value) {
+    if (node.type === '__knob') {
+      // a group knob (on the group's face, or on the Controls node inside it)
+      node.params[key] = value;
+      if (!this.engine.setKnob(node.fid, key, value)) this.toast('An outer group’s knob holds this knob', 'err');
+      this.editor.updateDriven();
+      return;
+    }
     node.params[key] = value;
     this.engine.setParam(node.params, key, value);
     if (['adsr', 'filter', 'stepseq', 'pianoroll', 'sampler', 'wavetable', 'granular'].includes(node.type)) this.editor.redrawWidgets(node.id);
@@ -156,21 +164,28 @@ class App {
     let fs = outputsOf(fromNode, parent).find((s) => s.key === from.port);
     let ts = inputsOf(toNode, parent).find((s) => s.key === to.port);
     if (!fs || !ts) return;
-    // dropping onto a group's "+" socket creates a new socket of the wire's type
+    // dropping onto a group's "+" socket creates a new socket of the wire's type (not for knob wires)
+    if (fs.type === 'ctl' && ts.type === 'any') return;
     if (ts.type === 'any' && fs.type !== 'any' && parent) {
       const key = 'o' + parent.data.outputs.length + Math.random().toString(36).slice(2, 4);
       parent.data.outputs.push({ key, type: fs.type, label: fs.label });
       to = { node: to.node, port: key }; ts = { type: fs.type };
       this.editor.render();
-    } else if (fs.type === 'any' && ts.type !== 'any' && parent) {
+    } else if (fs.type === 'any' && ts.type !== 'any' && ts.type !== 'ctl' && parent) {
       const key = 'i' + parent.data.inputs.length + Math.random().toString(36).slice(2, 4);
       parent.data.inputs.push({ key, type: ts.type, label: ts.label });
       from = { node: from.node, port: key }; fs = { type: ts.type };
       this.editor.render();
     }
-    if (fs.type !== ts.type) return;
+    if (!compatible(fs, ts)) return;
     if (G.links.some((l) => l.from.node === from.node && l.from.port === from.port && l.to.node === to.node && l.to.port === to.port)) return;
-    G.links.push({ id: proj.uid('l'), from: { ...from }, to: { ...to } });
+    const link = { id: proj.uid('l'), from: { ...from }, to: { ...to } };
+    if (fs.type === 'ctl') {
+      // one knob per parameter: a new knob wire replaces the old one
+      link.range = defaultRange(toNode, to.port);
+      G.links = G.links.filter((l) => !(l.to.node === to.node && l.to.port === to.port && G.nodes.some((n) => n.id === l.from.node && n.type === 'group_ctl')));
+    }
+    G.links.push(link);
     if (!silent) this.structureChanged();
   }
 
@@ -404,7 +419,7 @@ class App {
     const o = this.outputs().find((x) => x.fid === fid);
     const n = Math.max(1, o.params.variants | 0), out = [];
     for (let v = 0; v < n; v++) out.push(await this.engine.renderWav(fid, this.project.export, v));
-    this.lastRender.set(o.params, out[0]);
+    this.lastRender.set(fid, out[0]);
     return out;
   }
 
@@ -502,7 +517,7 @@ class App {
   async viewRender(fid) {
     const o = this.outputs().find((x) => x.fid === fid);
     this.busy(true, `Rendering ${o.params.name}…`);
-    try { const r = await this.engine.renderWav(fid, this.project.export, 0); this.lastRender.set(o.params, r); this.rview.open(r); }
+    try { const r = await this.engine.renderWav(fid, this.project.export, 0); this.lastRender.set(fid, r); this.rview.open(r); }
     catch (e) { this.toast('Render failed: ' + e.message, 'err'); }
     this.busy(false);
     this.afterRender();
@@ -904,7 +919,7 @@ class App {
     list.innerHTML = '';
     if (!outs.length && !gs.length) list.innerHTML = '<div class="empty">Add an Output node — each one is a cue.</div>';
     for (const o of outs) {
-      const P = o.params, r = this.lastRender.get(P), playing = this.engine.playing && this.engine.solo === o.fid;
+      const P = o.params, r = this.lastRender.get(o.fid), playing = this.engine.playing && this.engine.solo === o.fid;
       const it = document.createElement('div');
       it.className = 'cue' + (P.mute ? ' muted' : '') + (playing ? ' playing' : '');
       const len = (P.length || timelineSeconds(this.project)).toFixed(2) + ' s' + (P.loop ? '' : ` + ${P.tail}s tail`);
@@ -960,6 +975,8 @@ class App {
     const box = $('#inspect');
     if (!box) return;
     const ids = [...this.editor.sel];
+    const sl = !ids.length && this.editor.selLink && this.editor.G.links.find((l) => l.id === this.editor.selLink);
+    if (sl && this.editor.G.nodes.some((n) => n.id === sl.from.node && n.type === 'group_ctl')) return this.renderKnobWire(box, sl);
     if (ids.length !== 1) {
       box.innerHTML = ids.length
         ? `<div class="empty">${ids.length} nodes selected</div><div class="ins-btns"><button class="btn sm" data-a="group">Group (Ctrl G)</button><button class="btn sm" data-a="preset">Save as preset</button></div>`
@@ -972,8 +989,16 @@ class App {
       const track = !this.editor.path.length && ['trigger', 'stepseq', 'pianoroll', 'sampler', 'osc', 'wavetable', 'gs_out', 'granular'].includes(n.type) && !this.project.song.tracks.some((t) => t.node === n.id) ? '<button class="btn sm" data-a="track">Add to arrangement</button>' : '';
       const sedit = n.params.sample ? '<button class="btn sm" data-a="sample">Edit sample</button>' : '';
       box.innerHTML = `<div class="ins-title" style="--cat:${c.color}"><span class="sw"></span>${T.title}<span class="c">${c.label}</span></div><p>${T.desc || ''}</p><div class="ins-btns">${extra}${track}${sedit}<button class="btn sm" data-a="preset">Save as preset</button></div>`;
-      const grp = n.type === 'group' ? n : (n.type === 'group_in' || n.type === 'group_out') ? this.editor.parent : null;
-      if (grp) this.renderSocketEditor(box, grp, n.type === 'group_in' ? ['in'] : n.type === 'group_out' ? ['out'] : ['in', 'out']);
+      const grp = n.type === 'group' ? n : ['group_in', 'group_out', 'group_ctl'].includes(n.type) ? this.editor.parent : null;
+      if (grp) this.renderSocketEditor(box, grp, { group_in: ['in'], group_out: ['out'], group_ctl: ['macro'] }[n.type] || ['in', 'out', 'macro']);
+      const kp = this.editor.parent && !T.internal ? T.params.filter((p) => knobbable(p) && !this.editor.drivenMap().has(n.id + '|p:' + p.key)) : [];
+      if (kp.length) {
+        const f = document.createElement('label');
+        f.className = 'field sock-ed';
+        f.innerHTML = `<span>Expose as a group knob</span><select><option value="">Choose a parameter…</option>${kp.map((p) => `<option value="${esc(p.key)}">${esc(p.label)}</option>`).join('')}</select>`;
+        f.querySelector('select').addEventListener('change', (e) => e.target.value && this.editor.exposeParam(n, e.target.value));
+        box.appendChild(f);
+      }
       box.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
         const a = b.dataset.a;
         if (a === 'enter') this.editor.enter(n);
@@ -989,12 +1014,16 @@ class App {
   /** Rename / reorder / delete a group's sockets, appended to the inspector. */
   renderSocketEditor(box, group, dirs) {
     for (const dir of dirs) {
-      const list = dir === 'in' ? group.data.inputs : group.data.outputs;
+      const list = dir === 'in' ? group.data.inputs : dir === 'out' ? group.data.outputs : group.data.macros || [];
       const sec = document.createElement('div');
       sec.className = 'sock-ed';
-      sec.innerHTML = `<div class="sock-ed-h">${dir === 'in' ? 'Inputs' : 'Outputs'}</div>` + (list.length
-        ? list.map((s, i) => `<div class="sock-ed-row" data-k="${esc(s.key)}"><i class="sock-dot ${esc(s.type)}"></i><input value="${esc(s.label)}" spellcheck="false" aria-label="Socket name"><button data-op="up" title="Move up"${i ? '' : ' disabled'}>↑</button><button data-op="down" title="Move down"${i < list.length - 1 ? '' : ' disabled'}>↓</button><button data-op="del" title="Delete socket and its wires">✕</button></div>`).join('')
-        : `<div class="empty">None yet. Inside the group, drag a wire ${dir === 'in' ? 'from Group In’s' : 'to Group Out’s'} + socket.</div>`);
+      const empty = dir === 'macro' ? 'No knobs yet. Inside the group, right-click a parameter and pick Expose, or add one here and wire it.'
+        : `None yet. Inside the group, drag a wire ${dir === 'in' ? 'from Group In’s' : 'to Group Out’s'} + socket.`;
+      sec.innerHTML = `<div class="sock-ed-h">${{ in: 'Inputs', out: 'Outputs', macro: 'Knobs' }[dir]}${dir === 'macro' ? '<button class="link" data-op="add">+ Add knob</button>' : ''}</div>` + (list.length
+        ? list.map((s, i) => `<div class="sock-ed-row" data-k="${esc(s.key)}"><i class="sock-dot ${dir === 'macro' ? 'knob' : esc(s.type)}"></i><input value="${esc(s.label)}" spellcheck="false" aria-label="Socket name"><button data-op="up" title="Move up"${i ? '' : ' disabled'}>↑</button><button data-op="down" title="Move down"${i < list.length - 1 ? '' : ' disabled'}>↓</button><button data-op="del" title="Delete socket and its wires">✕</button></div>`).join('')
+        : `<div class="empty">${empty}</div>`);
+      const add = sec.querySelector('[data-op="add"]');
+      if (add) add.addEventListener('click', () => { this.editor.addMacro(group, 'Knob'); this.editor.render(); this.structureChanged(); });
       sec.querySelectorAll('.sock-ed-row').forEach((row) => {
         const key = row.dataset.k, inp = row.querySelector('input');
         inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') inp.blur(); });
@@ -1013,6 +1042,34 @@ class App {
       });
       box.appendChild(sec);
     }
+  }
+
+  /** Inspector for a selected knob wire: the range it sweeps on its parameter. */
+  renderKnobWire(box, l) {
+    const G = this.editor.G, t = G.nodes.find((n) => n.id === l.to.node), group = this.editor.parent;
+    const macro = ((group && group.data.macros) || []).find((m) => m.key === l.from.port);
+    if (!t || !macro) { box.innerHTML = '<div class="empty">Select a node to see what it does.</div>'; return; }
+    const spec = t.type === 'group' ? null : TYPES[t.type].params.find((p) => 'p:' + p.key === l.to.port);
+    const tname = t.type === 'group' ? `${t.params.name || 'Group'} · ${((t.data.macros || []).find((m) => 'm:' + m.key === l.to.port) || {}).label || 'knob'}` : `${TYPES[t.type].title} · ${spec ? spec.label : l.to.port}`;
+    const lim = spec || { min: 0, max: 1, step: 0.001 };
+    const r = l.range || defaultRange(t, l.to.port);
+    box.innerHTML = `<div class="ins-title" style="--cat:${CATEGORIES.group.color}"><span class="sw"></span>Knob wire<span class="c">Groups</span></div>
+      <p><b>${esc(macro.label)}</b> → ${esc(tname)}. The knob sweeps this range${spec && spec.unit ? ` (${esc(spec.unit)})` : ''}, along the parameter’s own curve. Make From larger than To to reverse it.</p>
+      <div class="sock-ed knob-range"><label class="field"><span>From (knob at 0)</span><input type="number" data-r="min" step="${lim.step || 'any'}" min="${lim.min}" max="${lim.max}" value="${r.min}"></label>
+      <label class="field"><span>To (knob at 1)</span><input type="number" data-r="max" step="${lim.step || 'any'}" min="${lim.min}" max="${lim.max}" value="${r.max}"></label>
+      <div class="ins-btns"><button class="btn sm" data-a="swap">Reverse</button><button class="btn sm" data-a="full">Full range</button><button class="btn sm" data-a="del">Remove wire</button></div></div>`;
+    const set = (nr) => {
+      const c = (v) => Math.max(lim.min, Math.min(lim.max, v));
+      l.range = { min: c(nr.min), max: c(nr.max) };
+      this.engine.rebuild(); this.commit(); this.editor.updateDriven(); this.renderKnobWire(box, l);
+    };
+    box.querySelectorAll('input').forEach((i) => {
+      i.addEventListener('keydown', (e) => e.stopPropagation());
+      i.addEventListener('change', () => { const v = parseFloat(i.value); if (isFinite(v)) set({ ...(l.range || r), [i.dataset.r]: v }); });
+    });
+    box.querySelector('[data-a="swap"]').addEventListener('click', () => set({ min: r.max, max: r.min }));
+    box.querySelector('[data-a="full"]').addEventListener('click', () => set(defaultRange(t, l.to.port)));
+    box.querySelector('[data-a="del"]').addEventListener('click', () => { this.editor.selLink = l.id; this.editor.deleteSelection(); });
   }
 
   updateUndo() {

@@ -1,6 +1,7 @@
 // Node canvas: pan/zoom world, DOM nodes, SVG wires, parameter widgets.
 
-import { TYPES, CATEGORIES, inputsOf, outputsOf, noteName, wavetablePreview } from './nodes.js';
+import { TYPES, CATEGORIES, inputsOf, outputsOf, noteName, wavetablePreview, curveOf, toNorm, fromNorm, quant, knobValue, knobbable, defaultRange } from './nodes.js';
+import { knobValues } from './engine.js';
 import { makeNode, uid, forEachGraph } from './project.js';
 import { Viz } from './visualizer.js';
 
@@ -12,38 +13,6 @@ let respCtx = null; // shared context for filter-response previews
 
 // ---------------------------------------------------------------- value mapping
 
-function curveOf(spec) {
-  if (spec.curve === 'log') return spec.min > 0 ? 'log' : 'cube';
-  if (spec.max - spec.min > 2000) return 'cube';
-  return 'lin';
-}
-function toNorm(spec, v) {
-  const c = curveOf(spec);
-  if (c === 'log') return Math.log(v / spec.min) / Math.log(spec.max / spec.min);
-  if (c === 'cube') {
-    const m = Math.max(Math.abs(spec.min), Math.abs(spec.max));
-    const x = Math.cbrt(v / m);
-    return spec.min < 0 ? (x + 1) / 2 : x;
-  }
-  return (v - spec.min) / (spec.max - spec.min);
-}
-function fromNorm(spec, n) {
-  n = clamp(n, 0, 1);
-  const c = curveOf(spec);
-  let v;
-  if (c === 'log') v = spec.min * Math.pow(spec.max / spec.min, n);
-  else if (c === 'cube') {
-    const m = Math.max(Math.abs(spec.min), Math.abs(spec.max));
-    const x = spec.min < 0 ? n * 2 - 1 : n;
-    v = x * x * x * m;
-  } else v = spec.min + n * (spec.max - spec.min);
-  return quant(spec, v);
-}
-function quant(spec, v) {
-  const s = spec.step || 0.001;
-  v = Math.round(v / s) * s;
-  return clamp(parseFloat(v.toFixed(6)), spec.min, spec.max);
-}
 export function fmt(spec, v) {
   if (spec.type === 'note') return noteName(v) + ` (${v})`;
   const u = spec.unit || '';
@@ -132,7 +101,10 @@ export class Editor {
     this.nodesEl.innerHTML = '';
     this.nodeEls.clear();
     this.widgets.clear();
+    this._driven = null; this.drivenRows = [];
     for (const n of this.G.nodes) this.nodesEl.appendChild(this.buildNode(n));
+    this._drivenSig = this.drivenSig();
+    this.updateDriven();
     for (const id of [...this.sel]) if (!this.nodeEls.has(id)) this.sel.delete(id);
     this.applyView();
     this.refreshSelection();
@@ -168,8 +140,19 @@ export class Editor {
     body.className = 'body';
     el.appendChild(body);
 
-    for (const o of outputsOf(n, this.parent)) body.appendChild(this.sockRow('out', o, n));
+    if (n.type !== 'group_ctl') for (const o of outputsOf(n, this.parent)) body.appendChild(this.sockRow('out', o, n));
     for (const i of inputsOf(n, this.parent).filter((x) => !x.param)) body.appendChild(this.sockRow('in', i, n));
+    if (n.type === 'group') for (const m of n.data.macros || []) body.appendChild(this.knobRow(n, m, 'face'));
+    if (n.type === 'group_ctl' && this.parent) {
+      for (const m of this.parent.data.macros || []) body.appendChild(this.knobRow(this.parent, m, 'ctl', n));
+      const add = document.createElement('div');
+      add.className = 'row knob-add';
+      add.innerHTML = '<button class="mini-btn">+ Knob</button>';
+      const b = add.querySelector('button');
+      b.addEventListener('pointerdown', (e) => e.stopPropagation());
+      b.addEventListener('click', () => { this.addMacro(this.parent, 'Knob'); this.render(); this.app.structureChanged(); });
+      body.appendChild(add);
+    }
     if (T.widget) body.appendChild(this.buildWidget(T.widget, n));
     for (const spec of T.params) body.appendChild(this.paramRow(n, spec));
     this.nodeEls.set(n.id, el);
@@ -190,9 +173,136 @@ export class Editor {
     const row = document.createElement('div');
     row.className = 'row param';
     row.dataset.key = spec.key;
-    if (spec.mod) row.innerHTML = `<i class="sock audio mod" data-dir="in" data-port="p:${spec.key}" data-type="audio" data-node="${n.id}" title="Modulate ${spec.label}"></i>`;
-    row.appendChild(this.field(n, spec));
+    if (spec.mod) row.innerHTML = `<i class="sock audio mod" data-dir="in" data-port="p:${spec.key}" data-type="audio" data-param="1" data-node="${n.id}" title="Modulate ${spec.label}"></i>`;
+    else if (knobbable(spec)) row.innerHTML = `<i class="sock ctl" data-dir="in" data-port="p:${spec.key}" data-type="ctl" data-param="1" data-node="${n.id}" title="Drive ${spec.label} from a group knob"></i>`;
+    const drv = this.drivenMap().get(n.id + '|p:' + spec.key);
+    if (drv) {
+      const view = { ...n, params: { ...n.params } };
+      const f = this.field(view, spec);
+      row.appendChild(f);
+      this.markDriven(row, f, view, spec.key, spec, drv, n);
+    } else row.appendChild(this.field(n, spec));
     return row;
+  }
+
+  // ------------------------------------------------------------ group knobs
+  /** Give a group a value for every knob (new knobs start at their default). */
+  ensureValues(group) {
+    group.values ||= {};
+    for (const m of group.data.macros || []) if (group.values[m.key] == null) group.values[m.key] = m.def != null ? m.def : 0.5;
+  }
+
+  /**
+   * One knob: on the group's face ('face': a ◆ socket to modulate it, then the slider) or
+   * on the Controls node inside ('ctl': the slider, then the knob's output socket).
+   */
+  knobRow(group, m, where, ctlNode) {
+    this.ensureValues(group);
+    const row = document.createElement('div');
+    row.className = 'row param knob';
+    row.dataset.knob = m.key;
+    const spec = { key: m.key, label: escapeHtml(m.label), type: 'number', min: 0, max: 1, step: 0.001, def: m.def != null ? m.def : 0.5 };
+    const fid = where === 'ctl' ? this.prefix.slice(0, -1) : this.fid(group);
+    const drv = where === 'face' && this.drivenMap().get(group.id + '|m:' + m.key);
+    const knob = { id: group.id, type: '__knob', params: drv ? { ...group.values } : group.values, group, fid };
+    if (where === 'face') row.innerHTML = `<i class="sock audio mod" data-dir="in" data-port="m:${m.key}" data-type="audio" data-param="1" data-node="${group.id}" title="Modulate ${escapeHtml(m.label)}"></i>`;
+    const f = this.field(knob, spec);
+    row.appendChild(f);
+    if (where === 'ctl') {
+      row.classList.add('out');
+      row.insertAdjacentHTML('beforeend', `<i class="sock ctl" data-dir="out" data-port="${m.key}" data-type="ctl" data-node="${ctlNode.id}" title="Wire ${escapeHtml(m.label)} to a parameter"></i>`);
+    }
+    if (drv) this.markDriven(row, f, knob, m.key, null, drv, group);
+    return row;
+  }
+
+  /** Knob wires in the open graph: "<nodeId>|<port>" -> {link, macro}. */
+  drivenMap() {
+    if (this._driven) return this._driven;
+    const m = new Map(), ctl = this.G.nodes.find((n) => n.type === 'group_ctl'), macros = (this.parent && this.parent.data.macros) || [];
+    if (ctl && this.parent) for (const l of this.G.links) {
+      if (l.from.node !== ctl.id) continue;
+      const macro = macros.find((x) => x.key === l.from.port);
+      if (macro) m.set(l.to.node + '|' + l.to.port, { link: l, macro });
+    }
+    return (this._driven = m);
+  }
+  drivenSig() { this._driven = null; return [...this.drivenMap()].map(([k, d]) => k + '>' + d.macro.key + ':' + d.macro.label).sort().join(','); }
+
+  /** A parameter a knob holds: shown with the knob's name, its slider following the knob. */
+  markDriven(row, f, view, key, spec, drv, target) {
+    row.classList.add('driven');
+    row.title = `Set by the ${drv.macro.label} knob — select its wire to change the range`;
+    const tag = document.createElement('span');
+    tag.className = 'drv';
+    tag.textContent = drv.macro.label;
+    row.appendChild(tag);
+    (this.drivenRows ||= []).push({ view, key, spec, drv, f, target });
+  }
+
+  /** Re-read the open group's knobs into the parameters they drive (after a knob or range change). */
+  updateDriven() {
+    if (!this.parent || !this.drivenRows) return;
+    const kv = knobValues(this.parent);
+    for (const d of this.drivenRows) {
+      const k = kv[d.drv.macro.key];
+      if (k == null) continue;
+      d.view.params[d.key] = knobValue(d.spec, d.drv.link.range || defaultRange(d.target, d.drv.link.to.port), k);
+      d.f._sync && d.f._sync();
+    }
+  }
+
+  /** Wires changed: re-render if the set of knob-driven parameters changed. */
+  refreshDriven() { if (this.drivenSig() !== this._drivenSig) this.render(); }
+
+  /** The Controls node of a group's graph, created next to Group In if missing. */
+  ensureControls(group) {
+    const d = group.data;
+    let c = d.nodes.find((n) => n.type === 'group_ctl');
+    if (c) return c;
+    const gi = d.nodes.find((n) => n.type === 'group_in');
+    const ys = d.nodes.map((n) => n.y);
+    c = makeNode('group_ctl', gi ? gi.x - 20 : -320, (ys.length ? Math.max(...ys) : 0) + 180);
+    d.nodes.push(c);
+    return c;
+  }
+
+  addMacro(group, label, def = 0.5) {
+    this.ensureControls(group);
+    group.data.macros ||= [];
+    const names = new Set(group.data.macros.map((m) => m.label));
+    let name = label;
+    for (let i = 2; names.has(name); i++) name = `${label} ${i}`;
+    const m = { key: uid('k'), label: name, def };
+    group.data.macros.push(m);
+    this.ensureValues(group);
+    return m;
+  }
+
+  /** Make a parameter of a node in the open group a knob on the group's face. */
+  exposeParam(n, key) {
+    const group = this.parent;
+    const spec = TYPES[n.type].params.find((p) => p.key === key);
+    if (!group || !spec || !knobbable(spec)) return;
+    if (this.drivenMap().has(n.id + '|p:' + key)) return this.app.toast(`${spec.label} is already on a knob`, 'err');
+    const ctl = this.ensureControls(group);
+    const m = this.addMacro(group, spec.label, clamp(toNorm(spec, n.params[key]), 0, 1));
+    this.G.links.push({ id: uid('l'), from: { node: ctl.id, port: m.key }, to: { node: n.id, port: 'p:' + key }, range: { min: spec.min, max: spec.max } });
+    this.render();
+    this.app.structureChanged();
+    this.app.toast(`${spec.label} is now a knob on “${group.params.name || 'Group'}”`);
+  }
+
+  /** Right-click menu on a parameter: expose it as a group knob, or free it from one. */
+  paramMenu(cx, cy, n, key) {
+    const spec = TYPES[n.type].params.find((p) => p.key === key);
+    if (!spec || !knobbable(spec)) return;
+    const drv = this.drivenMap().get(n.id + '|p:' + key);
+    const items = drv
+      ? [[`Remove from the “${drv.macro.label}” knob`, () => { this.G.links = this.G.links.filter((l) => l !== drv.link); this.app.structureChanged(); }]]
+      : this.parent ? [[`Expose “${spec.label}” as a group knob`, () => this.exposeParam(n, key)]]
+      : [[`Group this node (Ctrl G) to expose “${spec.label}” as a knob`, null]];
+    popMenu(cx, cy, items);
   }
 
   /** Builds the control for one parameter. Exported for reuse by the side panel. */
@@ -408,7 +518,7 @@ export class Editor {
       const src = this.G.nodes.find((n) => n.id === l.from.node);
       const color = CATEGORIES[TYPES[src.type].cat].color;
       const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-      g.setAttribute('class', `link ${a.dataset.type}${l.to.port.startsWith('p:') ? ' mod' : ''}${this.selLink === l.id ? ' selected' : ''}`);
+      g.setAttribute('class', `link ${a.dataset.type}${/^[pm]:/.test(l.to.port) ? ' mod' : ''}${this.selLink === l.id ? ' selected' : ''}`);
       g.dataset.id = l.id;
       g.style.setProperty('--c', color);
       g.innerHTML = `<path class="hit" d="${d}"/><path class="glow" d="${d}"/><path class="line" d="${d}"/><path class="flow" d="${d}"/>`;
@@ -436,6 +546,8 @@ export class Editor {
     const el = this.el;
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      const prow = e.target.closest('.node .row.param');
+      if (prow && !prow.classList.contains('knob')) { const n = this.G.nodes.find((x) => x.id === prow.closest('.node').dataset.id); if (n) this.paramMenu(e.clientX, e.clientY, n, prow.dataset.key); return; }
       if (e.target.closest('.node')) return;
       this.app.openAddMenu(e.clientX, e.clientY);
     });
@@ -548,7 +660,7 @@ export class Editor {
       const ls = this.G.links.filter((l) => l.to.node === sock.dataset.node && l.to.port === sock.dataset.port);
       if (!ls.length) {
         // dragging backwards from an empty input: find an output to feed it
-        from = { node: sock.dataset.node, port: sock.dataset.port, type: sock.dataset.type, el: sock, reverse: true };
+        from = { node: sock.dataset.node, port: sock.dataset.port, type: sock.dataset.type, el: sock, reverse: true, param: sock.dataset.param === '1' };
       } else {
         detached = ls[ls.length - 1];
         this.G.links = this.G.links.filter((l) => l !== detached);
@@ -562,6 +674,7 @@ export class Editor {
     this.dragWire.style.setProperty('--c', color);
     this.dragWire.setAttribute('class', 'drag-wire on ' + from.type);
     this.el.classList.add('wiring', 'wiring-' + from.type, from.reverse ? 'wiring-rev' : 'wiring-fwd');
+    if (from.param) this.el.classList.add('wiring-param');
     let target = null;
     const mv = (ev) => {
       const p = this.toWorld(ev.clientX, ev.clientY);
@@ -569,7 +682,7 @@ export class Editor {
       const s = hit && hit.closest && hit.closest('.sock');
       target = null;
       this.el.querySelectorAll('.sock.hover').forEach((x) => x.classList.remove('hover'));
-      const okType = s && (s.dataset.type === from.type || (s.dataset.type === 'any') !== (from.type === 'any'));
+      const okType = s && wireFits(from, s);
       if (s && okType && s.dataset.node !== from.node && s.dataset.dir === (from.reverse ? 'out' : 'in')) { target = s; s.classList.add('hover'); }
       const b = target ? this.sockPos(target) : p;
       this.dragWire.setAttribute('d', from.reverse ? Editor.wirePath(b, a) : Editor.wirePath(a, b));
@@ -577,13 +690,13 @@ export class Editor {
     const up = (ev) => {
       window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
       this.dragWire.setAttribute('class', 'drag-wire'); this.dragWire.setAttribute('d', '');
-      this.el.classList.remove('wiring', 'wiring-audio', 'wiring-notes', 'wiring-buffer', 'wiring-any', 'wiring-rev', 'wiring-fwd');
+      this.el.classList.remove('wiring', 'wiring-audio', 'wiring-notes', 'wiring-buffer', 'wiring-any', 'wiring-ctl', 'wiring-param', 'wiring-rev', 'wiring-fwd');
       this.el.querySelectorAll('.sock.hover').forEach((x) => x.classList.remove('hover'));
       if (target) {
         const f = from.reverse ? { node: target.dataset.node, port: target.dataset.port } : { node: from.node, port: from.port };
         const t = from.reverse ? { node: from.node, port: from.port } : { node: target.dataset.node, port: target.dataset.port };
         this.app.connect(f, t);
-      } else if (!detached && from.type !== 'any' && ev.target.closest && !ev.target.closest('.node')) {
+      } else if (!detached && from.type !== 'any' && from.type !== 'ctl' && ev.target.closest && !ev.target.closest('.node')) {
         // dropped on empty canvas: offer to create a node and connect it
         this.app.openAddMenu(ev.clientX, ev.clientY, { from, });
         this.app.structureChanged();
@@ -693,7 +806,8 @@ export class Editor {
    * 'move' (arg = -1 | 1) or 'delete' (also drops the wires on both sides of it).
    */
   socketOp(group, dir, key, op, arg) {
-    const list = dir === 'in' ? group.data.inputs : group.data.outputs;
+    if (dir === 'macro') group.data.macros ||= [];
+    const list = dir === 'in' ? group.data.inputs : dir === 'out' ? group.data.outputs : group.data.macros;
     const i = list.findIndex((s) => s.key === key);
     if (i < 0) return;
     if (op === 'rename') list[i].label = String(arg || '').trim() || list[i].label;
@@ -701,6 +815,12 @@ export class Editor {
       const j = i + arg;
       if (j < 0 || j >= list.length) return;
       [list[i], list[j]] = [list[j], list[i]];
+    } else if (op === 'delete' && dir === 'macro') {
+      list.splice(i, 1);
+      const d = group.data, ctl = d.nodes.find((n) => n.type === 'group_ctl');
+      if (ctl) d.links = d.links.filter((l) => !(l.from.node === ctl.id && l.from.port === key));
+      for (const g of this.graphsHolding(group)) g.links = g.links.filter((l) => !(l.to.node === group.id && l.to.port === 'm:' + key));
+      if (group.values) delete group.values[key];
     } else if (op === 'delete') {
       list.splice(i, 1);
       const d = group.data;
@@ -718,8 +838,21 @@ export class Editor {
     const G = this.G;
     if (!group || group.type !== 'group') return;
     const d = group.data;
-    const gi = d.nodes.find((n) => n.type === 'group_in'), go = d.nodes.find((n) => n.type === 'group_out');
-    const inner = d.nodes.filter((n) => n !== gi && n !== go);
+    const gi = d.nodes.find((n) => n.type === 'group_in'), go = d.nodes.find((n) => n.type === 'group_out'), ctl = d.nodes.find((n) => n.type === 'group_ctl');
+    if (ctl) {
+      // the knobs go away with the group: leave each driven parameter where its knob had it
+      const kv = knobValues(group);
+      for (const l of d.links) {
+        if (l.from.node !== ctl.id || kv[l.from.port] == null) continue;
+        const t = d.nodes.find((n) => n.id === l.to.node);
+        if (!t) continue;
+        const range = l.range || defaultRange(t, l.to.port);
+        if (t.type === 'group' && l.to.port.startsWith('m:')) { t.values ||= {}; t.values[l.to.port.slice(2)] = knobValue(null, range, kv[l.from.port]); }
+        else { const spec = TYPES[t.type].params.find((p) => 'p:' + p.key === l.to.port); if (spec) t.params[spec.key] = knobValue(spec, range, kv[l.from.port]); }
+      }
+      d.links = d.links.filter((l) => l.from.node !== ctl.id);
+    }
+    const inner = d.nodes.filter((n) => n !== gi && n !== go && n !== ctl);
     const xs = inner.map((n) => n.x), ys = inner.map((n) => n.y);
     const ox = group.x - (Math.min(...xs, 0) + Math.max(...xs, 0)) / 2, oy = group.y - (Math.min(...ys, 0) + Math.max(...ys, 0)) / 2;
     for (const n of inner) { n.x = Math.round(n.x + ox); n.y = Math.round(n.y + oy); }
@@ -811,6 +944,35 @@ export class Editor {
     this.app.structureChanged();
     return n;
   }
+}
+
+/** May a wire being dragged from `from` end on socket element `s`? Knob wires reach any parameter socket. */
+function wireFits(from, s) {
+  const st = s.dataset.type, ft = from.type;
+  if (st === ft) return true;
+  if (ft === 'ctl' || st === 'ctl') return from.reverse ? st === 'ctl' && !!from.param : ft === 'ctl' && s.dataset.param === '1';
+  return (st === 'any') !== (ft === 'any');
+}
+
+/** A small menu at the pointer. items: [[label, fn | null (disabled)]]. */
+export function popMenu(cx, cy, items) {
+  document.querySelectorAll('.ctx-menu').forEach((m) => m.remove());
+  const m = document.createElement('div');
+  m.className = 'ctx-menu';
+  for (const [label, fn] of items) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.disabled = !fn;
+    b.addEventListener('click', () => { close(); fn && fn(); });
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  m.style.left = Math.max(8, Math.min(cx, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(cy, innerHeight - m.offsetHeight - 8)) + 'px';
+  const away = (e) => { if (!m.contains(e.target)) close(); };
+  const key = (e) => { if (e.key === 'Escape') close(); };
+  function close() { m.remove(); window.removeEventListener('pointerdown', away, true); window.removeEventListener('keydown', key, true); }
+  setTimeout(() => { window.addEventListener('pointerdown', away, true); window.addEventListener('keydown', key, true); }, 0);
 }
 
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
@@ -1041,7 +1203,7 @@ const WIDGETS = {
     const b = wrap.querySelector('button');
     b.addEventListener('pointerdown', (e) => e.stopPropagation());
     b.addEventListener('click', () => this.enter(n));
-    w.draw = () => { wrap.querySelector('.info').textContent = `${n.data.nodes.length - 2} nodes · Tab to enter`; };
+    w.draw = () => { wrap.querySelector('.info').textContent = `${n.data.nodes.filter((x) => !TYPES[x.type].internal).length} nodes · Tab to enter`; };
     w.draw();
   },
 
@@ -1105,7 +1267,7 @@ const WIDGETS = {
     wrap.querySelector('.exp').addEventListener('click', () => app.exportOne(fid));
     w.draw = () => {
       solo.classList.toggle('on', app.engine.playing && app.engine.solo === fid);
-      const info = app.lastRender.get(n.params);
+      const info = app.lastRender.get(fid);
       wrap.querySelector('.info').textContent = info ? `${info.seconds.toFixed(2)}s` + (isFinite(info.lufs) ? ` · ${info.lufs.toFixed(1)} LUFS` : '') : '';
     };
     w.draw();

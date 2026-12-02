@@ -173,3 +173,27 @@ h3 { display: flex; align-items: center; }
 .sock-dot.notes { border-color: var(--notes); border-radius: 2px; transform: rotate(45deg); }
 .sock-dot.buffer { border-color: #c6f432; border-radius: 2px; }
 .sock-ed .empty { font-size: 11px; }
+
+/* group knobs: knob sockets (only a knob wire reaches a plain number), driven params, menu */
+.sock.ctl { width: 10px; height: 10px; margin-top: -5px; left: -6px; border-color: #5ef2d0; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); opacity: 0; pointer-events: none; transition: opacity .12s; }
+.sock.ctl[data-dir='out'] { left: auto; right: -6px; opacity: 1; pointer-events: auto; }
+.sock.ctl.linked, .wiring-ctl.wiring-fwd .sock.ctl[data-dir='in'], .wiring-rev.wiring-param .sock.ctl[data-dir='out'] { opacity: 1; pointer-events: auto; }
+.sock.ctl.linked { background: #5ef2d0; box-shadow: 0 0 8px #5ef2d0; }
+.sock.ctl:hover, .sock.ctl.hover { transform: rotate(-45deg) scale(1.35); }
+.wiring-ctl.wiring-fwd .sock.mod[data-dir='in'], .wiring-rev.wiring-param .sock.ctl[data-dir='out'] { opacity: 1; }
+.link.ctl .line { stroke: #5ef2d0; stroke-dasharray: 2 5; stroke-linecap: round; stroke-width: 2.2; }
+.link.ctl .flow { display: none; }
+.drag-wire.ctl { stroke: #5ef2d0; stroke-dasharray: 2 5; }
+.row.knob .num { --cat: #5ef2d0; }
+.row.knob.out { padding-right: 14px; }
+.row.knob-add { justify-content: flex-end; padding-top: 4px; }
+.row.driven .num { pointer-events: none; opacity: .72; border-style: dashed; }
+.row.driven .drv { position: absolute; right: 16px; top: -3px; font-size: 8.5px; letter-spacing: .05em; text-transform: uppercase; color: #071510; background: #5ef2d0; border-radius: 4px; padding: 0 4px; pointer-events: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sock-dot.knob { border-color: #5ef2d0; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); }
+.sock-ed-h { display: flex; align-items: center; }
+.sock-ed-h .link { margin-left: auto; text-transform: none; letter-spacing: 0; }
+.knob-range .field { margin-top: 6px; }
+.ctx-menu { position: fixed; z-index: 60; min-width: 200px; padding: 4px; border-radius: 9px; background: rgba(15,21,32,.98); border: 1px solid var(--line2); box-shadow: 0 12px 34px rgba(0,0,0,.5); }
+.ctx-menu button { display: block; width: 100%; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: #e4eaf5; font: inherit; font-size: 12px; cursor: pointer; }
+.ctx-menu button:hover:not(:disabled) { background: rgba(94,242,208,.12); color: #fff; }
+.ctx-menu button:disabled { color: var(--dimmer); cursor: default; }
