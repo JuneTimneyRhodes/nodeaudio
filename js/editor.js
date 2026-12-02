@@ -2,7 +2,7 @@
 
 import { TYPES, CATEGORIES, inputsOf, outputsOf, noteName, wavetablePreview, curveOf, toNorm, fromNorm, quant, knobValue, knobbable, defaultRange } from './nodes.js';
 import { knobValues } from './engine.js';
-import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph, nodeIndex, pruneTracks, okModuleId, moduleOf } from './project.js';
+import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph, nodeIndex, pruneTracks, tracksIntoGroup, tracksOutOfGroup, okModuleId, moduleOf } from './project.js';
 import { Viz } from './visualizer.js';
 
 const SVG_OFF = 50000; // the wire layer is a huge SVG offset by this much, so hit-testing works everywhere
@@ -822,11 +822,8 @@ export class Editor {
     group.data = data;
     G.nodes = [...G.nodes.filter((n) => !ids.has(n.id)), group];
     G.links = [...G.links.filter((l) => !ids.has(l.from.node) && !ids.has(l.to.node)), ...ext];
-    // tracks on the grouped nodes follow them into the group (in every copy, inside a module)
-    for (const t of this.P.song.tracks) {
-      const e = before.get(t.node);
-      if (e && ids.has(e.node.id) && sel.includes(e.node)) t.node = t.node.slice(0, t.node.length - e.node.id.length) + group.id + '/' + e.node.id;
-    }
+    // tracks on (or inside) the grouped nodes follow them into the group, in every module copy
+    tracksIntoGroup(this.P, before, sel, group.id);
     this.sel = new Set([group.id]);
     this.render();
     this.app.structureChanged();
@@ -978,11 +975,7 @@ export class Editor {
       for (const l of d.links.filter((x) => go && x.to.node === go.id && x.to.port === e.from.port)) links.push({ id: uid('l'), from: { ...l.from }, to: { ...e.to } });
     G.nodes = [...G.nodes.filter((n) => n !== group), ...inner];
     G.links = [...G.links.filter((l) => l.from.node !== group.id && l.to.node !== group.id), ...links];
-    // tracks inside the group come out with its nodes
-    for (const t of this.P.song.tracks) {
-      const e = before.get(t.node), i = e ? e.path.indexOf(group) : -1;
-      if (i >= 0) { const seg = t.node.split('/'); seg.splice(i, 1); if (ren.has(seg[i])) seg[i] = ren.get(seg[i]); t.node = seg.join('/'); }
-    }
+    tracksOutOfGroup(this.P, before, group, ren); // tracks inside the group come out with its nodes
     this.sel = new Set(inner.map((n) => n.id));
     this.render();
     this.app.structureChanged();

@@ -1088,7 +1088,7 @@ class App {
     const parts = fid.split('/');
     this.editor.path = [];
     let G = this.project;
-    for (const gid of parts.slice(0, -1)) { const g = G.nodes.find((n) => n.id === gid); if (!g) break; this.editor.path.push(g); G = g.data; }
+    for (const gid of parts.slice(0, -1)) { const g = G.nodes.find((n) => n.id === gid); if (!g || g.type !== 'group') break; this.editor.path.push(g); G = g.data; }
     this.editor.render();
     const n = G.nodes.find((x) => x.id === parts[parts.length - 1]);
     if (n) { this.editor.select([n.id]); this.focusNode(n); }

@@ -36,3 +36,39 @@ test('migrate keeps tracks on nested nodes', () => {
   const p = migrate({ ...j, format: FORMAT });
   assert.deepEqual(p.song.tracks.map((t) => t.node), ['top', 'g/inner', 'b/seq']);
 });
+
+import { tracksIntoGroup, tracksOutOfGroup } from '../js/project.js';
+
+test('grouping carries tracks at any depth along, in every module copy', () => {
+  const p = project();
+  pruneTracks(p);
+  const before = nodeIndex(p);
+  // wrap the plain group g and module copy b into a new group h
+  const g = p.nodes[1], b = p.nodes[3];
+  tracksIntoGroup(p, before, [g, b, p.nodes[0]], 'h');
+  assert.deepEqual(p.song.tracks.map((t) => t.node), ['h/top', 'h/g/inner', 'h/b/seq']);
+  // and inside a module: wrapping its sequencer moves both copies' tracks
+  const q = project();
+  q.song.tracks = [{ id: 'x', node: 'a/seq' }, { id: 'y', node: 'b/seq' }];
+  tracksIntoGroup(q, nodeIndex(q), [q.modules.m.graph.nodes[0]], 'w');
+  assert.deepEqual(q.song.tracks.map((t) => t.node), ['a/w/seq', 'b/w/seq']);
+});
+
+test('ungrouping lifts tracks out, following renamed ids', () => {
+  const p = project();
+  pruneTracks(p);
+  const before = nodeIndex(p);
+  tracksOutOfGroup(p, before, p.nodes[1], new Map([['inner', 'inner2']]));
+  assert.deepEqual(p.song.tracks.map((t) => t.node), ['top', 'inner2', 'b/seq']);
+});
+
+test('node ids with "/" are renamed on load so flattened ids stay unique', () => {
+  const j = JSON.parse(serialize(project()));
+  j.nodes.push({ id: 'g/inner', type: 'stepseq', x: 0, y: 0, params: {} }, { id: 'out', type: 'output', x: 0, y: 0, params: {} });
+  j.links = [{ id: 'l', from: { node: 'g/inner', port: 'notes' }, to: { node: 'out', port: 'in' } }];
+  const p = migrate({ ...j, format: FORMAT });
+  const odd = p.nodes.find((n) => n.type === 'stepseq' && n.id !== 'top');
+  assert.ok(!odd.id.includes('/'));
+  assert.equal(p.links[0].from.node, odd.id);
+  assert.equal(nodeIndex(p).get('g/inner').node.type, 'pianoroll');
+});

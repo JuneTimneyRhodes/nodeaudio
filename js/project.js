@@ -56,9 +56,11 @@ export function migrate(p) {
 }
 
 function migrateGraph(g) {
+  const ren = new Map(); // ids with '/' would collide with flattened "<group>/<node>" ids
   const nodes = (Array.isArray(g.nodes) ? g.nodes : []).filter((n) => n && typeof n.id === 'string' && TYPES[n.type] && !TYPES[n.type].hidden).map((n) => {
     const T = TYPES[n.type];
     const node = { ...n, params: { ...defaultParams(n.type), ...(n.params || {}) } };
+    if (node.id.includes('/')) { node.id = uid('n'); ren.set(n.id, node.id); }
     if (n.type === 'scope' && node.params.mode === 'spectrum') node.params.mode = 'bars'; // renamed in v3
     if (n.type === 'group' && n.module) delete node.data; // a linked module instance: its graph lives in project.modules
     else if (n.type === 'group') node.data = normalizeGraph(n.data);
@@ -66,7 +68,9 @@ function migrateGraph(g) {
     return node;
   });
   const ids = new Set(nodes.map((n) => n.id));
-  return { nodes, links: (Array.isArray(g.links) ? g.links : []).filter((l) => l && l.from && l.to && ids.has(l.from.node) && ids.has(l.to.node)) };
+  const fix = (end) => (ren.has(end.node) ? { ...end, node: ren.get(end.node) } : end);
+  const links = (Array.isArray(g.links) ? g.links : []).filter((l) => l && l.from && l.to).map((l) => (ren.size ? { ...l, from: fix(l.from), to: fix(l.to) } : l));
+  return { nodes, links: links.filter((l) => ids.has(l.from.node) && ids.has(l.to.node)) };
 }
 
 /** A group/module graph from untrusted JSON, made well-formed (unknown node types dropped). */
@@ -155,11 +159,37 @@ export function nodeIndex(p) {
       if (n.type === 'group') {
         if (n.module && mods.includes(n.module)) continue;
         if (n.data) walk(n.data, prefix + n.id + '/', [...path, n], n.module ? [...mods, n.module] : mods);
-      } else out.set(prefix + n.id, { node: n, path });
+      } else if (!out.has(prefix + n.id)) out.set(prefix + n.id, { node: n, path });
     }
   };
   walk(p, '', [], []);
   return out;
+}
+
+/**
+ * Arrangement tracks after nodes `sel` (of one graph) were wrapped into group `groupId`:
+ * every track at or below one of them gains the group's id at that depth (in each
+ * module copy too). `before` is nodeIndex(p) taken before the change.
+ */
+export function tracksIntoGroup(p, before, sel, groupId) {
+  for (const t of p.song.tracks) {
+    const e = before.get(t.node);
+    if (!e) continue;
+    const k = [...e.path, e.node].findIndex((n) => sel.includes(n));
+    if (k >= 0) { const seg = t.node.split('/'); seg.splice(k, 0, groupId); t.node = seg.join('/'); }
+  }
+}
+
+/** Arrangement tracks after `group` was dissolved; `ren` maps inner ids renamed on the way out. */
+export function tracksOutOfGroup(p, before, group, ren = new Map()) {
+  for (const t of p.song.tracks) {
+    const e = before.get(t.node), i = e ? e.path.indexOf(group) : -1;
+    if (i < 0) continue;
+    const seg = t.node.split('/');
+    seg.splice(i, 1);
+    if (ren.has(seg[i])) seg[i] = ren.get(seg[i]);
+    t.node = seg.join('/');
+  }
 }
 
 /** Drop arrangement tracks (and their clips) whose node no longer exists. */

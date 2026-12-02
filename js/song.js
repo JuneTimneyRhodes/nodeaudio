@@ -3,7 +3,7 @@
 // source like a Sampler (each clip plays the sample from its offset to the clip end).
 
 import { TYPES, CATEGORIES } from './nodes.js';
-import { uid, nodeIndex } from './project.js';
+import { uid, nodeIndex, pruneTracks } from './project.js';
 import { longPress } from './touch.js';
 import { drawWave } from './editor.js';
 
@@ -64,6 +64,7 @@ export class Arrangement {
     const s = this.song;
     this.el.querySelector('.ar-on').checked = s.enabled;
     this.el.querySelector('.ar-bars').value = s.bars;
+    pruneTracks(this.app.project); // a header per lane: no track may point at nothing
     this.reindex();
     const avail = [...this.index].filter(([fid, e]) => TRACKABLE.has(e.node.type) && !s.tracks.some((t) => t.node === fid));
     const add = this.el.querySelector('.ar-add');
@@ -145,12 +146,14 @@ export class Arrangement {
     const h = this.hit(e);
     if (h.clip) {
       const n = this.nodeOf(h.track);
+      if (!n) return;
       if (n.type === 'pianoroll') this.app.openPianoRoll(n);
       if (n.type === 'sampler' && n.params.sample) this.app.openSampleEditor(n.params.sample);
       return;
     }
     if (h.track) {
       const n = this.nodeOf(h.track);
+      if (!n) return;
       this.song.clips.push({ id: uid('c'), track: h.track.id, start: Math.max(0, Math.floor(h.p.beat / this.snap) * this.snap), len: this.defaultLen(n), offset: 0 });
       this.changed();
     }
