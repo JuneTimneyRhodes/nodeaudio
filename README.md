@@ -79,7 +79,8 @@ C/V velocity).
 
 **Arrangement.** The dock's Arrangement tab is a timeline. Each track plays one node:
 a sequencer plays its notes only inside its clips (from the clip's offset); a Sampler
-plays its sample from the clip start, so you can lay out vocal chops or loops. Toggle
+plays its sample from the clip start, so you can lay out vocal chops or loops. Nodes
+inside groups and module copies can be tracks too (listed with their group path). Toggle
 **Song** in the top bar to play and export the arrangement instead of the pattern.
 
 **Samples.** Drop audio *or video* files anywhere (video is reduced to its audio), or
