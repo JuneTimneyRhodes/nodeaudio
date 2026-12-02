@@ -149,9 +149,10 @@ class App {
   setParam(node, key, value) {
     if (node.type === '__knob') {
       // a group knob (on the group's face, or on the Controls node inside it)
-      const old = node.params[key];
+      // turned live in every running group that shares these values (copies of a module)
+      if (!this.engine.setKnobOf(node.group, node.fid, key, value)) { this.toast('An outer group’s knob holds this knob', 'err'); return; }
       node.params[key] = value;
-      if (!this.engine.setKnob(node.fid, key, value)) { node.params[key] = old; this.toast('An outer group’s knob holds this knob', 'err'); }
+      (node.group.values ||= {})[key] = value;
       this.editor.updateDriven();
       return;
     }
@@ -643,7 +644,9 @@ class App {
   /** Decode samples a module brought along, so its samplers sound right away. */
   async addSamples(list) {
     if (!list.length) return;
-    await Promise.all(list.map((s) => this.engine.decode(s.id, proj.b64ToBytes(s.data)).catch((e) => this.toast(`Could not decode ${s.name}: ${e.message}`, 'err'))));
+    await Promise.all(list.map(async (s) => {
+      try { await this.engine.decode(s.id, proj.b64ToBytes(s.data)); } catch (e) { this.toast(`Could not decode ${s.name}: ${e.message || e}`, 'err'); }
+    }));
     this.sampleChanged();
     this.toast(`Added ${list.length} sample${list.length > 1 ? 's' : ''} the module plays`);
   }

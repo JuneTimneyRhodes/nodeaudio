@@ -55,12 +55,15 @@ export function migrate(p) {
   return out;
 }
 
+const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const SOCKET_TYPES = new Set(['audio', 'notes', 'buffer']);
+
 function migrateGraph(g) {
   const ren = new Map(); // ids with '/' would collide with flattened "<group>/<node>" ids
   const nodes = (Array.isArray(g.nodes) ? g.nodes : []).filter((n) => n && typeof n.id === 'string' && TYPES[n.type] && !TYPES[n.type].hidden).map((n) => {
     const T = TYPES[n.type];
     const node = { ...n, params: { ...defaultParams(n.type), ...(n.params || {}) } };
-    if (node.id.includes('/')) { node.id = uid('n'); ren.set(n.id, node.id); }
+    if (!SAFE_ID.test(node.id)) { node.id = uid('n'); ren.set(n.id, node.id); } // ids land in HTML attributes and in "<group>/<node>" ids
     if (n.type === 'scope' && node.params.mode === 'spectrum') node.params.mode = 'bars'; // renamed in v3
     if (n.type === 'group' && n.module) delete node.data; // a linked module instance: its graph lives in project.modules
     else if (n.type === 'group') node.data = normalizeGraph(n.data);
@@ -73,11 +76,15 @@ function migrateGraph(g) {
   return { nodes, links: links.filter((l) => ids.has(l.from.node) && ids.has(l.to.node)) };
 }
 
+/** A graph's contents in canonical form, for comparing (a saved and reloaded graph compares equal). */
+export const canonGraph = (g) => JSON.stringify(normalizeGraph(JSON.parse(JSON.stringify(g))));
+
 /** A group/module graph from untrusted JSON, made well-formed (unknown node types dropped). */
 export function normalizeGraph(g) {
   g = g && typeof g === 'object' ? g : {};
-  const list = (x) => (Array.isArray(x) ? x.filter((s) => s && typeof s.key === 'string') : []);
-  return { ...g, inputs: list(g.inputs), outputs: list(g.outputs), macros: list(g.macros), ...migrateGraph(g) };
+  const sockets = (x) => (Array.isArray(x) ? x.filter((s) => s && SAFE_ID.test(s.key) && SOCKET_TYPES.has(s.type)).map((s) => ({ ...s, label: String(s.label ?? s.key) })) : []);
+  const macros = Array.isArray(g.macros) ? g.macros.filter((m) => m && SAFE_ID.test(m.key)).map((m) => ({ ...m, label: String(m.label ?? 'Knob'), def: Math.max(0, Math.min(1, +m.def || 0)) })) : [];
+  return { ...g, inputs: sockets(g.inputs), outputs: sockets(g.outputs), macros, ...migrateGraph(g) };
 }
 
 /**

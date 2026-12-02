@@ -2,7 +2,7 @@
 
 import { TYPES, CATEGORIES, inputsOf, outputsOf, noteName, wavetablePreview, curveOf, toNorm, fromNorm, quant, knobValue, knobbable, defaultRange } from './nodes.js';
 import { knobValues } from './engine.js';
-import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph, nodeIndex, pruneTracks, tracksIntoGroup, tracksOutOfGroup, okModuleId, moduleOf } from './project.js';
+import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph, nodeIndex, pruneTracks, tracksIntoGroup, tracksOutOfGroup, okModuleId, moduleOf, normalizeGraph, canonGraph } from './project.js';
 import { Viz } from './visualizer.js';
 
 const SVG_OFF = 50000; // the wire layer is a huge SVG offset by this much, so hit-testing works everywhere
@@ -165,8 +165,8 @@ export class Editor {
     const row = document.createElement('div');
     row.className = `row sockrow ${dir}`;
     row.innerHTML = dir === 'out'
-      ? `<span class="lbl">${escapeHtml(s.label)}</span><i class="sock ${s.type}" data-dir="out" data-port="${s.key}" data-type="${s.type}" data-node="${n.id}"></i>`
-      : `<i class="sock ${s.type}" data-dir="in" data-port="${s.key}" data-type="${s.type}" data-node="${n.id}"></i><span class="lbl">${escapeHtml(s.label)}</span>`;
+      ? `<span class="lbl">${escapeHtml(s.label)}</span><i class="sock ${escapeHtml(s.type)}" data-dir="out" data-port="${escapeHtml(s.key)}" data-type="${escapeHtml(s.type)}" data-node="${escapeHtml(n.id)}"></i>`
+      : `<i class="sock ${escapeHtml(s.type)}" data-dir="in" data-port="${escapeHtml(s.key)}" data-type="${escapeHtml(s.type)}" data-node="${escapeHtml(n.id)}"></i><span class="lbl">${escapeHtml(s.label)}</span>`;
     if (s.type === 'any') row.classList.add('new-sock');
     return row;
   }
@@ -175,8 +175,8 @@ export class Editor {
     const row = document.createElement('div');
     row.className = 'row param';
     row.dataset.key = spec.key;
-    if (spec.mod) row.innerHTML = `<i class="sock audio mod" data-dir="in" data-port="p:${spec.key}" data-type="audio" data-param="1" data-node="${n.id}" title="Modulate ${spec.label}"></i>`;
-    else if (knobbable(spec)) row.innerHTML = `<i class="sock ctl" data-dir="in" data-port="p:${spec.key}" data-type="ctl" data-param="1" data-node="${n.id}" title="Drive ${spec.label} from a group knob"></i>`;
+    if (spec.mod) row.innerHTML = `<i class="sock audio mod" data-dir="in" data-port="p:${spec.key}" data-type="audio" data-param="1" data-node="${escapeHtml(n.id)}" title="Modulate ${spec.label}"></i>`;
+    else if (knobbable(spec)) row.innerHTML = `<i class="sock ctl" data-dir="in" data-port="p:${spec.key}" data-type="ctl" data-param="1" data-node="${escapeHtml(n.id)}" title="Drive ${spec.label} from a group knob"></i>`;
     const drv = this.drivenMap().get(n.id + '|p:' + spec.key);
     if (drv) {
       const view = { ...n, params: { ...n.params } };
@@ -199,20 +199,20 @@ export class Editor {
    * on the Controls node inside ('ctl': the slider, then the knob's output socket).
    */
   knobRow(group, m, where, ctlNode) {
-    this.ensureValues(group);
     const row = document.createElement('div');
     row.className = 'row param knob';
     row.dataset.knob = m.key;
     const spec = { key: m.key, label: escapeHtml(m.label), type: 'number', min: 0, max: 1, step: 0.001, def: m.def != null ? m.def : 0.5 };
     const fid = where === 'ctl' ? this.prefix.slice(0, -1) : this.fid(group);
     const drv = where === 'face' ? this.drivenMap().get(group.id + '|m:' + m.key) : this.heldFromOutside(group, m);
-    const knob = { id: group.id, type: '__knob', params: drv ? { ...group.values } : group.values, group, fid };
-    if (where === 'face') row.innerHTML = `<i class="sock audio mod" data-dir="in" data-port="m:${m.key}" data-type="audio" data-param="1" data-node="${group.id}" title="Modulate ${escapeHtml(m.label)}"></i>`;
+    // a view of the knob values: rendering must not write into the group (it may be part of a module)
+    const knob = { id: group.id, type: '__knob', params: knobValues(group), group, fid };
+    if (where === 'face') row.innerHTML = `<i class="sock audio mod" data-dir="in" data-port="m:${escapeHtml(m.key)}" data-type="audio" data-param="1" data-node="${escapeHtml(group.id)}" title="Modulate ${escapeHtml(m.label)}"></i>`;
     const f = this.field(knob, spec);
     row.appendChild(f);
     if (where === 'ctl') {
       row.classList.add('out');
-      row.insertAdjacentHTML('beforeend', `<i class="sock ctl" data-dir="out" data-port="${m.key}" data-type="ctl" data-node="${ctlNode.id}" title="Wire ${escapeHtml(m.label)} to a parameter"></i>`);
+      row.insertAdjacentHTML('beforeend', `<i class="sock ctl" data-dir="out" data-port="${escapeHtml(m.key)}" data-type="ctl" data-node="${escapeHtml(ctlNode.id)}" title="Wire ${escapeHtml(m.label)} to a parameter"></i>`);
     }
     if (drv) this.markDriven(row, f, knob, m.key, null, drv, group);
     return row;
@@ -793,7 +793,7 @@ export class Editor {
     const group = makeNode('group', cx, cy);
     group.params.name = 'Group';
     const gi = makeNode('group_in', Math.min(...xs) - 300, cy), go = makeNode('group_out', Math.max(...xs) + 300, cy);
-    const data = { nodes: [gi, ...sel, go], links: [...inner], inputs: [], outputs: [] };
+    const data = { nodes: [gi, ...sel, go], links: [...inner], inputs: [], outputs: [], macros: [] };
     const ext = [];
     const inKeys = new Map();
     for (const l of inbound) {
@@ -870,13 +870,20 @@ export class Editor {
     this.app.renderModules();
   }
 
+  /** A name no other group in the open graph has ("Guitar", "Guitar 2", …): copies' cues are named after it. */
+  uniqueGroupName(base, skip = null) {
+    const names = new Set(this.G.nodes.filter((n) => n.type === 'group' && n !== skip).map((n) => n.params.name));
+    if (!names.has(base)) return base;
+    for (let i = 2; ; i++) if (!names.has(`${base} ${i}`)) return `${base} ${i}`;
+  }
+
   /** Drop a new instance of a module into the open graph. */
   addInstance(moduleId, at) {
     const def = this.P.modules[moduleId];
     if (!def) return null;
     if (!this.canPlace(moduleId)) { this.app.toast(`“${def.name}” can't go inside itself`, 'err'); return null; }
     const n = makeNode('group', at.x, at.y);
-    n.params.name = def.name;
+    n.params.name = this.uniqueGroupName(def.name);
     n.module = moduleId;
     linkInstance(this.P, n);
     this.G.nodes.push(n);
@@ -1015,15 +1022,18 @@ export class Editor {
 
   paste(clip, at) {
     if (!clip) return;
-    const { nodes, links, modules = {} } = JSON.parse(clip);
-    if (!nodes || !nodes.length) return;
+    const raw = JSON.parse(clip);
+    const { nodes, links } = normalizeGraph({ nodes: raw.nodes, links: raw.links }); // presets and drops are untrusted
+    const modules = {};
+    for (const [id, m] of Object.entries(raw.modules || {})) if (okModuleId(id) && m && m.graph) modules[id] = { ...m, id, name: String(m.name || 'Module'), graph: normalizeGraph(m.graph) };
+    if (!nodes.length) return;
     // a clip from another project (or from before an edit) may carry a module id the project
     // uses for different contents: paste that one as a separate module
     const re = {};
     for (const [id, m] of Object.entries(modules)) {
       if (!okModuleId(id) || !m || !m.graph) { delete modules[id]; continue; }
       const have = moduleOf(this.P, id);
-      if (have && JSON.stringify(have.graph) !== JSON.stringify(m.graph)) re[id] = uid('m');
+      if (have && canonGraph(have.graph) !== canonGraph(m.graph)) re[id] = uid('m');
     }
     if (Object.keys(re).length) {
       const fix = (ns) => { for (const n of ns) if (n.type === 'group') { if (n.module && re[n.module]) n.module = re[n.module]; else if (!n.module && n.data) fix(n.data.nodes); } };
@@ -1042,6 +1052,7 @@ export class Editor {
     const fresh = nodes.map((n) => {
       const c = JSON.parse(JSON.stringify(n));
       c.id = uid('n'); map.set(n.id, c.id);
+      if (c.type === 'group' && c.module) c.params.name = this.uniqueGroupName(c.params.name || 'Group');
       c.x = at ? Math.round(at.x + n.x - minX) : n.x + 36; c.y = at ? Math.round(at.y + n.y - minY) : n.y + 36;
       return c;
     });
@@ -1059,7 +1070,7 @@ export class Editor {
     if (type === 'output' || type === 'gs_out') n.params.name = this.app.uniqueCueName('cue');
     if (type === 'group') {
       const gi = makeNode('group_in', -300, 0), go = makeNode('group_out', 300, 0);
-      n.data = { nodes: [gi, go], links: [], inputs: [], outputs: [] };
+      n.data = { nodes: [gi, go], links: [], inputs: [], outputs: [], macros: [] };
     }
     this.G.nodes.push(n);
     this.addNodeEl(n);

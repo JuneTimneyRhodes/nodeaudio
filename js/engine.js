@@ -47,7 +47,7 @@ export function knobValues(group) {
  */
 export function flatten(graph, prefix = '', knobs = null, acc = null) {
   const root = !acc;
-  acc = acc || { drives: [], driven: new Set(), mods: [], names: [] };
+  acc = acc || { drives: [], driven: new Set(), mods: [], names: [], groups: new Map() };
   const nodes = [], links = [], relays = new Set();
   const byLocal = new Map(graph.nodes.map((n) => [n.id, n]));
   const ctl = graph.nodes.find((n) => n.type === 'group_ctl');
@@ -76,6 +76,7 @@ export function flatten(graph, prefix = '', knobs = null, acc = null) {
     if (n.type === 'group') {
       if (n.module && acc.mods.includes(n.module)) continue; // a module inside itself: never expand
       const sub = prefix + n.id;
+      (acc.groups.get(n) || acc.groups.set(n, []).get(n)).push(sub); // a group node inside a module stands for one group per copy
       if (n.module) { acc.mods.push(n.module); acc.names.push(n.params.name || 'module'); }
       const f = flatten(n.data, sub + '/', { ...knobValues(n), ...(subKnobs.get(n.id) || {}) }, acc);
       if (n.module) { acc.mods.pop(); acc.names.pop(); }
@@ -116,7 +117,16 @@ export function flatten(graph, prefix = '', knobs = null, acc = null) {
     links.push({ from, to });
   });
   if (!root) return { nodes, links, relays };
-  return { ...pruneScales(nodes, contract(links, relays)), drives: acc.drives, driven: acc.driven };
+  // copies of one module are often named alike: keep every cue name distinct
+  const seen = new Set(nodes.filter((n) => (n.type === 'output' || n.type === 'gs_out') && n.params === n.srcParams).map((n) => n.params.name));
+  for (const n of nodes) {
+    if ((n.type !== 'output' && n.type !== 'gs_out') || n.params === n.srcParams) continue;
+    let name = n.params.name;
+    for (let i = 2; seen.has(name); i++) name = `${n.params.name}_${i}`;
+    n.params.name = name;
+    seen.add(name);
+  }
+  return { ...pruneScales(nodes, contract(links, relays)), drives: acc.drives, driven: acc.driven, groups: acc.groups };
 }
 
 /** Drop knob-scale gains that nothing feeds (a knob socket with no audio patched in). */
@@ -413,7 +423,8 @@ export class Engine {
   get L() {
     const p = this.getProject();
     if (this.solo) {
-      const o = flatten(p).nodes.find((n) => n.id === this.solo);
+      // the running graph's flatten (this getter runs every frame): flatten only when idle
+      const o = ((this.graph && this.flat) || flatten(p)).nodes.find((n) => n.id === this.solo);
       if (o && o.params.length > 0) return o.params.length;
     }
     return Math.max(0.05, timelineSeconds(p));
@@ -493,7 +504,7 @@ export class Engine {
   }
 
   _tailGuess() {
-    return Math.max(0.5, ...flatten(this.getProject()).nodes.filter((n) => n.type === 'output').map((n) => n.params.tail || 0));
+    return Math.max(0.5, ...((this.graph && this.flat) || flatten(this.getProject())).nodes.filter((n) => n.type === 'output').map((n) => n.params.tail || 0));
   }
 
   _halt() {
@@ -553,6 +564,18 @@ export class Engine {
    * wires into parameters and into nested groups' knobs. Returns false if a knob wire
    * from an outer group holds this knob (the edit then has no effect).
    */
+  /**
+   * Turn knob `key` of group node `group` live, in every running group that node stands
+   * for (one per copy when it sits inside a module). `gfid` is the one being edited.
+   */
+  setKnobOf(group, gfid, key, v) {
+    if (!this.graph || !this.flat) return true;
+    const fids = (this.flat.groups && this.flat.groups.get(group)) || [gfid];
+    if (fids.every((f) => this.flat.driven.has(f + '#' + key))) return false;
+    for (const f of fids) if (!this.flat.driven.has(f + '#' + key)) this._knob(f + '#' + key, v, 0);
+    return true;
+  }
+
   setKnob(gfid, key, v) {
     if (!this.graph || !this.flat) return true;
     if (this.flat.driven.has(gfid + '#' + key)) return false;

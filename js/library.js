@@ -8,7 +8,7 @@
 // changes.
 
 import { TYPES } from './nodes.js';
-import { idbGetStrict, idbSetStrict, moduleDeps, moduleContains, moduleOf, okModuleId, normalizeGraph, uid, linkModules, instancesOf } from './project.js';
+import { idbGetStrict, idbSetStrict, moduleDeps, moduleContains, moduleOf, okModuleId, normalizeGraph, canonGraph, uid, linkModules, instancesOf } from './project.js';
 
 export const LIB_FORMAT = 'nodeaudio-modules';
 
@@ -32,7 +32,7 @@ function hash(t) {
  */
 export function packageSig(p, id) {
   const ids = [id, ...moduleDeps(p, moduleOf(p, id).graph.nodes).filter((x) => x !== id).sort()];
-  return hash(JSON.stringify(ids.map((m) => moduleOf(p, m).graph)));
+  return hash(ids.map((m) => canonGraph(moduleOf(p, m).graph)).join('\n'));
 }
 
 /** Record that a project module now matches a library entry (after save, add or update). */
@@ -119,7 +119,7 @@ function fitSamples(p, entry) {
 function importModules(p, modules, root) {
   const ids = Object.keys(modules);
   const map = new Map();
-  for (const id of ids) { const have = moduleOf(p, id); if (have && JSON.stringify(have.graph) !== JSON.stringify(modules[id].graph)) map.set(id, uid('m')); }
+  for (const id of ids) { const have = moduleOf(p, id); if (have && canonGraph(have.graph) !== canonGraph(modules[id].graph)) map.set(id, uid('m')); }
   for (let changed = true; changed;) {
     changed = false;
     for (const id of ids) if (!map.has(id) && moduleOf(p, id) && [...directDeps(modules[id].graph)].some((d) => map.has(d))) { map.set(id, uid('m')); changed = true; }

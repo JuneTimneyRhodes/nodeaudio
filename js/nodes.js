@@ -235,7 +235,7 @@ export const CATEGORIES = {
   out: { label: 'Output', color: '#4dffa6' },
 };
 
-export const POLY_AWARE = new Set(['adsr', 'filter', 'gain', 'distort', 'pan']);
+export const POLY_AWARE = new Set(['adsr', 'filter', 'gain', 'distort', 'pan', 'macro_scale']);
 
 export const TYPES = {
   // ---------------------------------------------------------------- sequence
@@ -946,7 +946,7 @@ export const TYPES = {
     inputs: [{ key: 'in', type: 'audio', label: 'In' }],
     outputs: [{ key: 'out', type: 'audio', label: 'Out' }],
     params: [{ key: 'gain', label: 'Gain', type: 'number', min: -1e9, max: 1e9, def: 1 }],
-    build(ctx, P) { const g = ctx.createGain(); g.gain.value = P.gain; return { inputs: { in: g }, outputs: { out: g } }; },
+    build(ctx, P, env, V) { const gs = voices(V, () => { const g = ctx.createGain(); g.gain.value = P.gain; return g; }); return { inputs: { in: gs }, outputs: { out: gs } }; },
   },
 
   ...GS_TYPES,
