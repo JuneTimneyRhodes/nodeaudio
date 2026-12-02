@@ -81,6 +81,8 @@ class App {
   async load(p, { frame = true } = {}) {
     this.engine.stop();
     this.roll.close();
+    p.modules ||= {};
+    proj.linkModules(p); // templates are built in code, not through migrate()
     this.project = p;
     this.lastRender.clear();
     this.engine.buffers.clear();
@@ -114,6 +116,7 @@ class App {
     this.renderOutputsList();
     this.arr.render();
     this.redrawCues();
+    this.renderModules();
   }
 
   restore(fn) {
@@ -327,8 +330,7 @@ class App {
   removeSample(id) {
     this.project.samples = this.project.samples.filter((s) => s.id !== id);
     this.engine.buffers.delete(id);
-    const clear = (G) => G.nodes.forEach((n) => { if (n.params.sample === id) n.params.sample = ''; if (n.type === 'group') clear(n.data); });
-    clear(this.project);
+    proj.forEachGraph(this.project, (G) => G.nodes.forEach((n) => { if (n.params.sample === id) n.params.sample = ''; }));
     this.sampleChanged(null);
     this.commit();
   }
@@ -572,6 +574,28 @@ class App {
       if (x) x.addEventListener('click', async () => { this.userPresets.splice(+it.dataset.u, 1); await saveUserPresets(this.userPresets); this.renderPresets(); });
     });
   }
+  // ---------------------------------------------------------------- modules
+  /** The project's linked modules: click or drag to add a copy. */
+  renderModules() {
+    const box = $('#modules');
+    if (!box) return;
+    const mods = Object.values(this.project.modules || {});
+    if (!mods.length) { box.innerHTML = '<div class="empty">Select a group and pick <b>Make module</b>. Every copy of a module shares its contents; each copy keeps its own knob settings.</div>'; return; }
+    box.innerHTML = mods.map((m) => {
+      const uses = proj.instancesOf(this.project, m.id).length;
+      return `<div class="pal-item preset module" draggable="true" data-m="${esc(m.id)}" style="--cat:#5ef2d0" title="Click or drag onto the canvas to add a linked copy"><span class="sw"></span><span class="nm">${esc(m.name)}</span><span class="uses">${uses}×</span>${uses ? '' : '<button class="x" title="Remove this unused module">✕</button>'}</div>`;
+    }).join('');
+    box.querySelectorAll('.module').forEach((it) => {
+      const id = it.dataset.m;
+      it.addEventListener('click', (e) => {
+        if (e.target.closest('.x')) { delete this.project.modules[id]; this.commit(); this.renderModules(); return; }
+        const r = $('#canvas').getBoundingClientRect();
+        this.editor.addInstance(id, this.editor.toWorld(r.left + r.width / 2 - 110, r.top + r.height / 2 - 80));
+      });
+      it.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-nodeaudio-module', id));
+    });
+  }
+
   async savePreset() {
     const clip = this.editor.copy();
     if (!clip) return this.toast('Select some nodes to save as a preset', 'err');
@@ -694,6 +718,8 @@ class App {
       const type = e.dataTransfer.getData('application/x-nodeaudio-type');
       const sid = e.dataTransfer.getData('application/x-nodeaudio-sample');
       const clip = e.dataTransfer.getData('application/x-nodeaudio-clip');
+      const mod = e.dataTransfer.getData('application/x-nodeaudio-module');
+      if (mod) return void this.editor.addInstance(mod, at);
       if (type) return void this.editor.addNode(type, at);
       if (sid) return void this.addSampler(sid, at);
       if (clip) return void this.editor.paste(clip, at);
@@ -848,6 +874,7 @@ class App {
     this.renderProject();
     this.renderExport();
     this.renderSamples();
+    this.renderModules();
     this.renderOutputsList();
     this.onSelection();
     this.updateUndo();
@@ -985,10 +1012,22 @@ class App {
       const n = this.node(ids[0]);
       if (!n) return;
       const T = TYPES[n.type], c = CATEGORIES[T.cat];
-      const extra = n.type === 'group' ? '<button class="btn sm" data-a="enter">Enter (Tab)</button><button class="btn sm" data-a="ungroup">Ungroup</button>' : '';
+      const def = n.module && this.project.modules[n.module];
+      const extra = n.type === 'group' ? '<button class="btn sm" data-a="enter">Enter (Tab)</button><button class="btn sm" data-a="ungroup">Ungroup</button>'
+        + (def ? '<button class="btn sm" data-a="unique" title="Give this copy its own contents, unlinked from the module">Make unique</button>' : '<button class="btn sm" data-a="module" title="Turn this group into a linked module: copies you paste or add from the Modules list share their contents">Make module</button>') : '';
       const track = !this.editor.path.length && ['trigger', 'stepseq', 'pianoroll', 'sampler', 'osc', 'wavetable', 'gs_out', 'granular'].includes(n.type) && !this.project.song.tracks.some((t) => t.node === n.id) ? '<button class="btn sm" data-a="track">Add to arrangement</button>' : '';
       const sedit = n.params.sample ? '<button class="btn sm" data-a="sample">Edit sample</button>' : '';
       box.innerHTML = `<div class="ins-title" style="--cat:${c.color}"><span class="sw"></span>${T.title}<span class="c">${c.label}</span></div><p>${T.desc || ''}</p><div class="ins-btns">${extra}${track}${sedit}<button class="btn sm" data-a="preset">Save as preset</button></div>`;
+      if (def) {
+        const uses = proj.instancesOf(this.project, n.module).length;
+        const f = document.createElement('label');
+        f.className = 'field sock-ed';
+        f.innerHTML = `<span>Module name · ${uses} cop${uses === 1 ? 'y' : 'ies'} share its contents</span><input value="${esc(def.name)}" spellcheck="false">`;
+        const i = f.querySelector('input');
+        i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') i.blur(); });
+        i.addEventListener('change', () => { def.name = i.value.trim() || def.name; this.commit(); this.renderModules(); this.editor.renderCrumbs(); });
+        box.appendChild(f);
+      }
       const grp = n.type === 'group' ? n : ['group_in', 'group_out', 'group_ctl'].includes(n.type) ? this.editor.parent : null;
       if (grp) this.renderSocketEditor(box, grp, { group_in: ['in'], group_out: ['out'], group_ctl: ['macro'] }[n.type] || ['in', 'out', 'macro']);
       const kp = this.editor.parent && !T.internal ? T.params.filter((p) => knobbable(p) && !this.editor.drivenMap().has(n.id + '|p:' + p.key)) : [];
@@ -1003,6 +1042,8 @@ class App {
         const a = b.dataset.a;
         if (a === 'enter') this.editor.enter(n);
         if (a === 'ungroup') this.editor.ungroup(n);
+        if (a === 'module') this.editor.makeModule(n);
+        if (a === 'unique') this.editor.makeUnique(n);
         if (a === 'track') { this.arr.addTrack(n.id); this.showDock('song'); }
         if (a === 'sample') this.openSampleEditor(n.params.sample);
       }));

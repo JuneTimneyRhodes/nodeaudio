@@ -47,7 +47,7 @@ export function knobValues(group) {
  */
 export function flatten(graph, prefix = '', knobs = null, acc = null) {
   const root = !acc;
-  acc = acc || { drives: [], driven: new Set() };
+  acc = acc || { drives: [], driven: new Set(), mods: [] };
   const nodes = [], links = [], relays = new Set();
   const byLocal = new Map(graph.nodes.map((n) => [n.id, n]));
   const ctl = graph.nodes.find((n) => n.type === 'group_ctl');
@@ -74,8 +74,11 @@ export function flatten(graph, prefix = '', knobs = null, acc = null) {
   const gid = new Map();
   for (const n of graph.nodes) {
     if (n.type === 'group') {
+      if (n.module && acc.mods.includes(n.module)) continue; // a module inside itself: never expand
       const sub = prefix + n.id;
+      if (n.module) acc.mods.push(n.module);
       const f = flatten(n.data, sub + '/', { ...knobValues(n), ...(subKnobs.get(n.id) || {}) }, acc);
+      if (n.module) acc.mods.pop();
       nodes.push(...f.nodes); links.push(...f.links);
       f.relays.forEach((r) => relays.add(r));
       const find = (type) => { const x = n.data.nodes.find((y) => y.type === type); return x && sub + '/' + x.id; };

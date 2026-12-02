@@ -21,6 +21,7 @@ export function emptyProject() {
     export: { ...GODOT_EXPORT },
     view: { x: 0, y: 0, zoom: 1 },
     nodes: [], links: [], samples: [],
+    modules: {},
     song: emptySong(),
   };
 }
@@ -38,6 +39,14 @@ export function migrate(p) {
   const base = emptyProject();
   const out = { ...base, ...p, export: { ...base.export, ...(p.export || {}) }, view: { ...base.view, ...(p.view || {}) } };
   Object.assign(out, migrateGraph(p));
+  out.modules = {};
+  for (const [id, m] of Object.entries(p.modules || {})) {
+    if (!m || !m.graph) continue;
+    out.modules[id] = { ...m, id, name: m.name || 'Module', rev: m.rev || 1, graph: { inputs: [], outputs: [], macros: [], ...m.graph, ...migrateGraph(m.graph) } };
+  }
+  // an instance of a module the file doesn't have becomes an empty plain group
+  forEachGraph(out, (g) => { for (const n of g.nodes) if (n.type === 'group' && n.module && !out.modules[n.module]) { delete n.module; n.data = { nodes: [], links: [], inputs: [], outputs: [], macros: [] }; } });
+  linkModules(out);
   out.samples = p.samples || [];
   out.song = { ...emptySong(), ...(p.song || {}) };
   const ids = new Set(out.nodes.map((n) => n.id));
@@ -52,7 +61,8 @@ function migrateGraph(g) {
     const T = TYPES[n.type];
     const node = { ...n, params: { ...defaultParams(n.type), ...(n.params || {}) } };
     if (n.type === 'scope' && node.params.mode === 'spectrum') node.params.mode = 'bars'; // renamed in v3
-    if (n.type === 'group') node.data = { inputs: [], outputs: [], ...(n.data || {}), ...migrateGraph(n.data || {}) };
+    if (n.type === 'group' && n.module) delete node.data; // a linked module instance: its graph lives in project.modules
+    else if (n.type === 'group') node.data = { inputs: [], outputs: [], macros: [], ...(n.data || {}), ...migrateGraph(n.data || {}) };
     else if (T.initData) node.data = { ...T.initData(), ...(n.data || {}) };
     return node;
   });
@@ -60,16 +70,81 @@ function migrateGraph(g) {
   return { nodes, links: (g.links || []).filter((l) => ids.has(l.from.node) && ids.has(l.to.node)) };
 }
 
-/** Call fn(graph) for a graph and every group graph nested inside it. */
-export function forEachGraph(graph, fn) {
-  fn(graph);
-  for (const n of graph.nodes) if (n.type === 'group' && n.data) forEachGraph(n.data, fn);
+/**
+ * Call fn(graph) once for every graph in a project: the root, every plain group's graph
+ * and every module definition's graph (each once, however many instances it has).
+ */
+export function forEachGraph(root, fn) {
+  const walk = (g) => { fn(g); for (const n of g.nodes) if (n.type === 'group' && !n.module && n.data) walk(n.data); };
+  walk(root);
+  for (const m of Object.values(root.modules || {})) walk(m.graph);
+}
+
+// --- linked modules ------------------------------------------------------------
+//
+// A module is a group definition stored once in project.modules[id] = {id, name, rev,
+// graph}. An instance is a group node with `module: id` and its own params (name) and
+// values (knobs). Its `data` is a non-enumerable getter onto the shared graph, so every
+// piece of code that reads group.data works unchanged, edits inside reach all
+// instances, and JSON (saves, undo, clipboard) never duplicates the graph.
+
+const emptyGraph = () => ({ nodes: [], links: [], inputs: [], outputs: [], macros: [] });
+
+export function linkInstance(p, n) {
+  Object.defineProperty(n, 'data', { configurable: true, enumerable: false, get() { const m = p.modules && p.modules[n.module]; return m ? m.graph : emptyGraph(); } });
+}
+
+/** (Re)attach every instance in the project to its definition (after load, undo, paste). */
+export function linkModules(p) {
+  p.modules ||= {};
+  forEachGraph(p, (g) => { for (const n of g.nodes) if (n.type === 'group' && n.module) linkInstance(p, n); });
+}
+
+/** Does module `id`'s graph contain an instance of module `target`, at any depth? */
+export function moduleContains(p, id, target, seen = new Set()) {
+  if (seen.has(id)) return false;
+  seen.add(id);
+  const m = p.modules[id];
+  if (!m) return false;
+  let hit = false;
+  const walk = (g) => { for (const n of g.nodes) { if (hit || n.type !== 'group') continue; if (n.module) { if (n.module === target || moduleContains(p, n.module, target, seen)) hit = true; } else if (n.data) walk(n.data); } };
+  walk(m.graph);
+  return hit;
+}
+
+/** Module ids a set of nodes needs, including modules those modules use. */
+export function moduleDeps(p, nodes) {
+  const out = new Set();
+  const walk = (ns) => {
+    for (const n of ns) {
+      if (n.type !== 'group') continue;
+      if (n.module) { if (!out.has(n.module) && p.modules[n.module]) { out.add(n.module); walk(p.modules[n.module].graph.nodes); } }
+      else if (n.data) walk(n.data.nodes);
+    }
+  };
+  walk(nodes);
+  return [...out];
+}
+
+/** Every instance of a module, with the graph it sits in. */
+export function instancesOf(p, id) {
+  const out = [];
+  forEachGraph(p, (g) => { for (const n of g.nodes) if (n.type === 'group' && n.module === id) out.push({ node: n, graph: g }); });
+  return out;
+}
+
+/** A deep copy of a graph whose instances are re-linked to project p. */
+export function copyGraph(p, g) {
+  const c = JSON.parse(JSON.stringify(g));
+  const walk = (gg) => { for (const n of gg.nodes) if (n.type === 'group') { if (n.module) linkInstance(p, n); else if (n.data) walk(n.data); } };
+  walk(c);
+  return c;
 }
 
 export function serialize(p) { return JSON.stringify(p, null, 1); }
 
 /** Graph-only snapshot for undo (samples are append-only and kept out of history). */
-export const snapshot = (p) => JSON.stringify({ nodes: p.nodes, links: p.links, bpm: p.bpm, lengthBeats: p.lengthBeats, name: p.name, export: p.export, song: p.song });
+export const snapshot = (p) => JSON.stringify({ nodes: p.nodes, links: p.links, modules: p.modules, bpm: p.bpm, lengthBeats: p.lengthBeats, name: p.name, export: p.export, song: p.song });
 
 export class History {
   constructor() { this.stack = []; this.i = -1; }
@@ -83,8 +158,8 @@ export class History {
     this.i = this.stack.length - 1;
     return true;
   }
-  undo(p) { if (this.i <= 0) return false; this.i--; Object.assign(p, JSON.parse(this.stack[this.i])); return true; }
-  redo(p) { if (this.i >= this.stack.length - 1) return false; this.i++; Object.assign(p, JSON.parse(this.stack[this.i])); return true; }
+  undo(p) { if (this.i <= 0) return false; this.i--; Object.assign(p, JSON.parse(this.stack[this.i])); linkModules(p); return true; }
+  redo(p) { if (this.i >= this.stack.length - 1) return false; this.i++; Object.assign(p, JSON.parse(this.stack[this.i])); linkModules(p); return true; }
 }
 
 // --- base64 helpers ----------------------------------------------------------

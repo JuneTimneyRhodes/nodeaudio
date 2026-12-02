@@ -197,3 +197,12 @@ h3 { display: flex; align-items: center; }
 .ctx-menu button { display: block; width: 100%; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: #e4eaf5; font: inherit; font-size: 12px; cursor: pointer; }
 .ctx-menu button:hover:not(:disabled) { background: rgba(94,242,208,.12); color: #fff; }
 .ctx-menu button:disabled { color: var(--dimmer); cursor: default; }
+
+/* linked modules */
+#left section.modules-sec { max-height: 20%; overflow-y: auto; flex: none; }
+.pal-item.module .uses { font: 10px var(--mono); color: var(--dimmer); margin-left: 6px; }
+.node.module { box-shadow: 0 0 0 1px rgba(94,242,208,.35), 0 0 0 4px rgba(94,242,208,.06); }
+.node.module header .cat { color: #5ef2d0; }
+.node.module header .title::after { content: '⧉'; margin-left: 6px; color: #5ef2d0; font-size: 11px; }
+.crumbs button.mod { color: #5ef2d0; }
+.crumbs .mod-note { margin-left: 8px; padding: 2px 8px; border-radius: 6px; font-size: 11px; color: #071510; background: #5ef2d0; white-space: nowrap; }

@@ -2,7 +2,7 @@
 
 import { TYPES, CATEGORIES, inputsOf, outputsOf, noteName, wavetablePreview, curveOf, toNorm, fromNorm, quant, knobValue, knobbable, defaultRange } from './nodes.js';
 import { knobValues } from './engine.js';
-import { makeNode, uid, forEachGraph } from './project.js';
+import { makeNode, uid, forEachGraph, linkInstance, linkModules, moduleContains, moduleDeps, instancesOf, copyGraph } from './project.js';
 import { Viz } from './visualizer.js';
 
 const SVG_OFF = 50000; // the wire layer is a huge SVG offset by this much, so hit-testing works everywhere
@@ -132,7 +132,9 @@ export class Editor {
     el.style.transform = `translate(${n.x}px,${n.y}px)`;
     const head = document.createElement('header');
     const title = n.type === 'group' ? escapeHtml(n.params.name || 'Group') : T.title;
-    head.innerHTML = `<span class="led"></span><span class="title">${title}</span><span class="cat">${cat.label.replace(/s$/, '')}</span>`;
+    const catLabel = n.module ? 'Module' : cat.label.replace(/s$/, '');
+    head.innerHTML = `<span class="led"></span><span class="title">${title}</span><span class="cat">${catLabel}</span>`;
+    if (n.module) { el.classList.add('module'); head.title = `Linked module “${(this.P.modules[n.module] || {}).name || ''}”: every copy shares what's inside. Its knobs are per copy.`; }
     head.title = T.desc || '';
     if (n.type === 'group') head.addEventListener('dblclick', (e) => { e.stopPropagation(); this.enter(n); });
     el.appendChild(head);
@@ -709,8 +711,12 @@ export class Editor {
 
   // ------------------------------------------------------------ groups
   renderCrumbs() {
-    const parts = [{ label: this.P.name || 'Project', depth: 0 }, ...this.path.map((g, i) => ({ label: g.params.name || 'Group', depth: i + 1 }))];
-    this.crumbs.innerHTML = parts.map((p, i) => `<button data-d="${p.depth}" class="${i === parts.length - 1 ? 'cur' : ''}">${escapeHtml(p.label)}</button>`).join('<span>›</span>');
+    const parts = [{ label: this.P.name || 'Project', depth: 0 }, ...this.path.map((g, i) => ({ label: g.params.name || 'Group', depth: i + 1, mod: !!g.module }))];
+    // editing anywhere below a module instance edits the module: say so, and how far it reaches
+    const owner = [...this.path].reverse().find((g) => g.module);
+    const def = owner && this.P.modules[owner.module];
+    const note = def ? `<span class="mod-note" title="Edits here change every copy of this module. Select a copy and pick Make unique to edit just that one.">Module “${escapeHtml(def.name)}” · ${instancesOf(this.P, owner.module).length} cop${instancesOf(this.P, owner.module).length === 1 ? 'y' : 'ies'} · edits change all</span>` : '';
+    this.crumbs.innerHTML = parts.map((p, i) => `<button data-d="${p.depth}" class="${i === parts.length - 1 ? 'cur' : ''}${p.mod ? ' mod' : ''}">${escapeHtml(p.label)}</button>`).join('<span>›</span>') + note;
     this.crumbs.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => this.goTo(+b.dataset.d)));
     this.crumbs.style.display = this.path.length ? '' : 'none';
   }
@@ -794,11 +800,62 @@ export class Editor {
     this.app.structureChanged();
   }
 
-  /** Every graph in the project that holds `group` (where its outer wires live). */
-  graphsHolding(group) {
+  /**
+   * Where a group's outer wires live: [{graph, node}] for the group itself, or for every
+   * instance of it when it is a linked module (a socket edit reaches them all).
+   */
+  holders(group) {
+    if (group.module) return instancesOf(this.P, group.module);
     const out = [];
-    forEachGraph(this.P, (g) => { if (g.nodes.includes(group)) out.push(g); });
+    forEachGraph(this.P, (g) => { if (g.nodes.includes(group)) out.push({ graph: g, node: group }); });
     return out;
+  }
+
+  // ------------------------------------------------------------ linked modules
+  /** Module ids the open graph sits inside (placing one of these here would nest it in itself). */
+  pathModules() { return this.path.filter((g) => g.module).map((g) => g.module); }
+  canPlace(moduleId) { return this.pathModules().every((m) => m !== moduleId && !moduleContains(this.P, moduleId, m)); }
+
+  /** Turn a plain group into a linked module (this node becomes its first instance). */
+  makeModule(group) {
+    if (group.module) return;
+    const id = uid('m');
+    this.P.modules[id] = { id, name: group.params.name || 'Module', rev: 1, graph: group.data };
+    delete group.data;
+    group.module = id;
+    linkInstance(this.P, group);
+    this.render();
+    this.app.structureChanged();
+    this.app.renderModules();
+  }
+
+  /** Detach one instance: it gets its own copy of the module's graph. */
+  makeUnique(group) {
+    if (!group.module) return;
+    const g = copyGraph(this.P, group.data);
+    delete group.data;
+    delete group.module;
+    group.data = g;
+    this.render();
+    this.app.structureChanged();
+    this.app.renderModules();
+  }
+
+  /** Drop a new instance of a module into the open graph. */
+  addInstance(moduleId, at) {
+    const def = this.P.modules[moduleId];
+    if (!def) return null;
+    if (!this.canPlace(moduleId)) { this.app.toast(`“${def.name}” can't go inside itself`, 'err'); return null; }
+    const n = makeNode('group', at.x, at.y);
+    n.params.name = def.name;
+    n.module = moduleId;
+    linkInstance(this.P, n);
+    this.G.nodes.push(n);
+    this.addNodeEl(n);
+    this.select([n.id]);
+    this.app.structureChanged();
+    this.app.renderModules();
+    return n;
   }
 
   /**
@@ -819,15 +876,17 @@ export class Editor {
       list.splice(i, 1);
       const d = group.data, ctl = d.nodes.find((n) => n.type === 'group_ctl');
       if (ctl) d.links = d.links.filter((l) => !(l.from.node === ctl.id && l.from.port === key));
-      for (const g of this.graphsHolding(group)) g.links = g.links.filter((l) => !(l.to.node === group.id && l.to.port === 'm:' + key));
-      if (group.values) delete group.values[key];
+      for (const { graph: g, node: h } of this.holders(group)) {
+        g.links = g.links.filter((l) => !(l.to.node === h.id && l.to.port === 'm:' + key));
+        if (h.values) delete h.values[key];
+      }
     } else if (op === 'delete') {
       list.splice(i, 1);
       const d = group.data;
       const rel = d.nodes.find((n) => n.type === (dir === 'in' ? 'group_in' : 'group_out'));
       if (rel) d.links = d.links.filter((l) => dir === 'in' ? !(l.from.node === rel.id && l.from.port === key) : !(l.to.node === rel.id && l.to.port === key));
-      for (const g of this.graphsHolding(group))
-        g.links = g.links.filter((l) => dir === 'in' ? !(l.to.node === group.id && l.to.port === key) : !(l.from.node === group.id && l.from.port === key));
+      for (const { graph: g, node: h } of this.holders(group))
+        g.links = g.links.filter((l) => dir === 'in' ? !(l.to.node === h.id && l.to.port === key) : !(l.from.node === h.id && l.from.port === key));
     }
     this.render();
     this.app.structureChanged();
@@ -837,7 +896,7 @@ export class Editor {
   ungroup(group) {
     const G = this.G;
     if (!group || group.type !== 'group') return;
-    const d = group.data;
+    const d = group.module ? copyGraph(this.P, group.data) : group.data; // never pull a module's own nodes out
     const gi = d.nodes.find((n) => n.type === 'group_in'), go = d.nodes.find((n) => n.type === 'group_out'), ctl = d.nodes.find((n) => n.type === 'group_ctl');
     if (ctl) {
       // the knobs go away with the group: leave each driven parameter where its knob had it
@@ -898,12 +957,21 @@ export class Editor {
     const nodes = this.G.nodes.filter((n) => this.sel.has(n.id) && !TYPES[n.type].internal);
     if (!nodes.length) return null;
     const ids = new Set(nodes.map((n) => n.id));
-    return JSON.stringify({ nodes, links: this.G.links.filter((l) => ids.has(l.from.node) && ids.has(l.to.node)) });
+    const modules = {};
+    for (const id of moduleDeps(this.P, nodes)) modules[id] = this.P.modules[id];
+    return JSON.stringify({ nodes, links: this.G.links.filter((l) => ids.has(l.from.node) && ids.has(l.to.node)), modules });
   }
 
   paste(clip, at) {
     if (!clip) return;
-    const { nodes, links } = JSON.parse(clip);
+    const { nodes, links, modules = {} } = JSON.parse(clip);
+    if (!nodes || !nodes.length) return;
+    // modules the clip needs: keep the project's own copy when it has one
+    const used = moduleDeps({ modules: { ...modules, ...this.P.modules } }, nodes);
+    const bad = used.find((id) => !this.canPlace(id));
+    if (bad) return this.app.toast(`Can't paste “${(this.P.modules[bad] || modules[bad]).name}” inside itself`, 'err');
+    let added = false;
+    for (const id of used) if (!this.P.modules[id] && modules[id]) { this.P.modules[id] = JSON.parse(JSON.stringify(modules[id])); added = true; }
     const map = new Map();
     const minX = Math.min(...nodes.map((n) => n.x)), minY = Math.min(...nodes.map((n) => n.y));
     const fresh = nodes.map((n) => {
@@ -913,8 +981,10 @@ export class Editor {
       return c;
     });
     this.G.nodes.push(...fresh);
-    for (const l of links) this.G.links.push({ id: uid('l'), from: { node: map.get(l.from.node), port: l.from.port }, to: { node: map.get(l.to.node), port: l.to.port } });
+    for (const l of links) this.G.links.push({ ...l, id: uid('l'), from: { node: map.get(l.from.node), port: l.from.port }, to: { node: map.get(l.to.node), port: l.to.port } });
+    linkModules(this.P);
     for (const n of fresh) this.addNodeEl(n);
+    if (added || used.length) this.app.renderModules();
     this.select(fresh.map((n) => n.id));
     this.app.structureChanged();
   }
