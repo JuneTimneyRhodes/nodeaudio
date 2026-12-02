@@ -743,7 +743,7 @@ class App {
 
   bindKeys() {
     window.addEventListener('keydown', (e) => {
-      if (e.target.closest('input,select,textarea')) return;
+      if (e.target.closest('input,select,textarea,.sock-ed')) return;
       if ($('#codeview').classList.contains('open') || $('#renderview').classList.contains('open')) { if (e.key === 'Escape') { $('#codeview').classList.remove('open'); this.rview.close(); } return; }
       const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
       if (k === ' ') { e.preventDefault(); this.togglePlay(); }
@@ -999,11 +999,17 @@ class App {
         const key = row.dataset.k, inp = row.querySelector('input');
         inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') inp.blur(); });
         inp.addEventListener('change', () => this.editor.socketOp(group, dir, key, 'rename', inp.value));
-        row.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+        row.querySelectorAll('button').forEach((b) => {
+          // keep focus in the name box: a blur would rename (rebuilding this panel) and eat the click
+          b.addEventListener('mousedown', (e) => e.preventDefault());
+          b.addEventListener('click', () => {
           const op = b.dataset.op;
+          const s = list.find((x) => x.key === key), name = inp.value.trim();
+          if (s && name && name !== s.label) s.label = name; // pending rename rides along with this op
           if (op === 'del') this.editor.socketOp(group, dir, key, 'delete');
           else this.editor.socketOp(group, dir, key, 'move', op === 'up' ? -1 : 1);
-        }));
+          });
+        });
       });
       box.appendChild(sec);
     }
