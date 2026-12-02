@@ -42,7 +42,7 @@ export function migrate(p) {
   out.modules = {};
   for (const [id, m] of Object.entries(p.modules || {})) {
     if (!okModuleId(id) || !m || !m.graph || !Array.isArray(m.graph.nodes)) continue;
-    out.modules[id] = { ...m, id, name: m.name || 'Module', rev: m.rev || 1, graph: { inputs: [], outputs: [], macros: [], ...m.graph, ...migrateGraph(m.graph) } };
+    out.modules[id] = { ...m, id, name: String(m.name || 'Module'), rev: +m.rev || 1, graph: normalizeGraph(m.graph) };
   }
   // an instance of a module the file doesn't have becomes an empty plain group
   forEachGraph(out, (g) => { for (const n of g.nodes) if (n.type === 'group' && n.module && !moduleOf(out, n.module)) { delete n.module; n.data = { nodes: [], links: [], inputs: [], outputs: [], macros: [] }; } });
@@ -56,17 +56,24 @@ export function migrate(p) {
 }
 
 function migrateGraph(g) {
-  const nodes = (g.nodes || []).filter((n) => TYPES[n.type]).map((n) => {
+  const nodes = (Array.isArray(g.nodes) ? g.nodes : []).filter((n) => n && typeof n.id === 'string' && TYPES[n.type] && !TYPES[n.type].hidden).map((n) => {
     const T = TYPES[n.type];
     const node = { ...n, params: { ...defaultParams(n.type), ...(n.params || {}) } };
     if (n.type === 'scope' && node.params.mode === 'spectrum') node.params.mode = 'bars'; // renamed in v3
     if (n.type === 'group' && n.module) delete node.data; // a linked module instance: its graph lives in project.modules
-    else if (n.type === 'group') node.data = { inputs: [], outputs: [], macros: [], ...(n.data || {}), ...migrateGraph(n.data || {}) };
+    else if (n.type === 'group') node.data = normalizeGraph(n.data);
     else if (T.initData) node.data = { ...T.initData(), ...(n.data || {}) };
     return node;
   });
   const ids = new Set(nodes.map((n) => n.id));
-  return { nodes, links: (g.links || []).filter((l) => ids.has(l.from.node) && ids.has(l.to.node)) };
+  return { nodes, links: (Array.isArray(g.links) ? g.links : []).filter((l) => l && l.from && l.to && ids.has(l.from.node) && ids.has(l.to.node)) };
+}
+
+/** A group/module graph from untrusted JSON, made well-formed (unknown node types dropped). */
+export function normalizeGraph(g) {
+  g = g && typeof g === 'object' ? g : {};
+  const list = (x) => (Array.isArray(x) ? x.filter((s) => s && typeof s.key === 'string') : []);
+  return { ...g, inputs: list(g.inputs), outputs: list(g.outputs), macros: list(g.macros), ...migrateGraph(g) };
 }
 
 /**
@@ -190,8 +197,16 @@ export class History {
     this.i = this.stack.length - 1;
     return true;
   }
-  undo(p) { if (this.i <= 0) return false; this.i--; Object.assign(p, JSON.parse(this.stack[this.i])); linkModules(p); return true; }
-  redo(p) { if (this.i >= this.stack.length - 1) return false; this.i++; Object.assign(p, JSON.parse(this.stack[this.i])); linkModules(p); return true; }
+  undo(p) { if (this.i <= 0) return false; this.i--; this._load(p); return true; }
+  redo(p) { if (this.i >= this.stack.length - 1) return false; this.i++; this._load(p); return true; }
+  _load(p) {
+    // which library entry a module is linked to lives outside the library-free undo history:
+    // undoing past a Save to library must not forget that the entry exists
+    const sync = new Map(Object.values(p.modules || {}).filter((m) => m.libId).map((m) => [m.id, { libId: m.libId, libRev: m.libRev, libSig: m.libSig }]));
+    Object.assign(p, JSON.parse(this.stack[this.i]));
+    for (const m of Object.values(p.modules || {})) { const s = sync.get(m.id); if (s && !m.libId) Object.assign(m, s); }
+    linkModules(p);
+  }
 }
 
 // --- base64 helpers ----------------------------------------------------------
@@ -223,6 +238,15 @@ export async function idbSet(key, val) {
     const d = await db();
     await new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(val, key); t.oncomplete = res; t.onerror = () => rej(t.error); });
   } catch (e) { console.warn('autosave failed', e); }
+}
+/** Like idbSet/idbGet, but failures throw (for data that must not be silently lost). */
+export async function idbSetStrict(key, val) {
+  const d = await db();
+  await new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(val, key); t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error('write aborted')); });
+}
+export async function idbGetStrict(key) {
+  const d = await db();
+  return await new Promise((res, rej) => { const r = d.transaction('kv').objectStore('kv').get(key); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 }
 export async function idbGet(key) {
   try {
