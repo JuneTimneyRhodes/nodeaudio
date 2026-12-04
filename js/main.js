@@ -1,6 +1,6 @@
 // App shell: wires project, engine, editor, dock panels and side panels together.
 
-import { TYPES, CATEGORIES, inputsOf, outputsOf, mtof } from './nodes.js';
+import { TYPES, CATEGORIES, inputsOf, outputsOf, mtof, compatible, defaultRange, knobbable } from './nodes.js';
 import { Engine, loopSeconds, songSeconds, timelineSeconds, flatten } from './engine.js';
 import { Editor, drawWave } from './editor.js';
 import { PianoRoll } from './pianoroll.js';
@@ -11,6 +11,7 @@ import { LiveInput } from './live.js';
 import { Recorder } from './recorder.js';
 import { TEMPLATES } from './templates.js';
 import { FACTORY, loadUserPresets, saveUserPresets } from './presets.js';
+import { loadLibrary, saveLibrary, packModule, addFromLibrary, updateFromLibrary, libStatus, markSynced, mergeEntries, LIB_FORMAT } from './library.js';
 import { encodeProject, decodeHash } from './share.js';
 import { codegen, codegenFile, funcName } from './gamesynth.js';
 import { makeZip, encodeWav } from './wav.js';
@@ -28,13 +29,14 @@ class App {
     this.project = proj.emptyProject();
     this.history = new proj.History();
     this.engine = new Engine(() => this.project);
-    this.lastRender = new Map();   // output params object -> last render result
+    this.lastRender = new Map();   // output flattened id -> last render result
     this.fileHandle = null;
     this.clipboard = null;
     this.dirty = false;
     this.recArm = false;
     this.pendingRec = new Map();
     this.userPresets = [];
+    this.library = [];             // module library entries (js/library.js)
     this.editor = new Editor(this, $('#canvas'));
     this.roll = new PianoRoll(this, $('#pianoroll'));
     this.arr = new Arrangement(this, $('#arrangement'));
@@ -75,12 +77,17 @@ class App {
     }
     this.userPresets = await loadUserPresets();
     this.renderPresets();
+    try { this.library = await loadLibrary(); this.libraryOk = true; }
+    catch (e) { this.libraryOk = false; console.warn(e); this.toast('Could not read the module library from browser storage; it is read-only until you reload', 'err'); }
+    this.renderModules();
     this.registerSW();
   }
 
   async load(p, { frame = true } = {}) {
     this.engine.stop();
     this.roll.close();
+    p.modules ||= {};
+    proj.linkModules(p); // templates are built in code, not through migrate()
     this.project = p;
     this.lastRender.clear();
     this.engine.buffers.clear();
@@ -107,12 +114,15 @@ class App {
   }
 
   structureChanged() {
+    proj.pruneTracks(this.project);
+    this.editor.refreshDriven();
     this.editor.drawLinks();
     this.engine.rebuild();
     this.commit();
     this.renderOutputsList();
     this.arr.render();
     this.redrawCues();
+    this.renderModules();
   }
 
   restore(fn) {
@@ -137,6 +147,15 @@ class App {
 
   // ---------------------------------------------------------------- graph ops
   setParam(node, key, value) {
+    if (node.type === '__knob') {
+      // a group knob (on the group's face, or on the Controls node inside it)
+      // turned live in every running group that shares these values (copies of a module)
+      if (!this.engine.setKnobOf(node.group, node.fid, key, value)) { this.toast('An outer group’s knob holds this knob', 'err'); return; }
+      node.params[key] = value;
+      (node.group.values ||= {})[key] = value;
+      this.editor.updateDriven();
+      return;
+    }
     node.params[key] = value;
     this.engine.setParam(node.params, key, value);
     if (['adsr', 'filter', 'stepseq', 'pianoroll', 'sampler', 'wavetable', 'granular'].includes(node.type)) this.editor.redrawWidgets(node.id);
@@ -149,28 +168,37 @@ class App {
   redrawCues() { for (const n of this.editor.G.nodes) if (n.type === 'gs_out') this.editor.redrawWidgets(n.id); }
   redrawCuesSoon() { clearTimeout(this._rc); this._rc = setTimeout(() => this.redrawCues(), 120); }
 
-  connect(from, to, silent = false) {
+  connect(from, to, silent = false, opts = {}) {
     const G = this.editor.G, parent = this.editor.parent;
     const fromNode = G.nodes.find((n) => n.id === from.node), toNode = G.nodes.find((n) => n.id === to.node);
     if (!fromNode || !toNode || from.node === to.node) return;
     let fs = outputsOf(fromNode, parent).find((s) => s.key === from.port);
     let ts = inputsOf(toNode, parent).find((s) => s.key === to.port);
     if (!fs || !ts) return;
-    // dropping onto a group's "+" socket creates a new socket of the wire's type
+    // dropping onto a group's "+" socket creates a new socket of the wire's type (not for knob wires)
+    if (fs.type === 'ctl' && ts.type === 'any') return;
     if (ts.type === 'any' && fs.type !== 'any' && parent) {
       const key = 'o' + parent.data.outputs.length + Math.random().toString(36).slice(2, 4);
       parent.data.outputs.push({ key, type: fs.type, label: fs.label });
       to = { node: to.node, port: key }; ts = { type: fs.type };
       this.editor.render();
-    } else if (fs.type === 'any' && ts.type !== 'any' && parent) {
+    } else if (fs.type === 'any' && ts.type !== 'any' && ts.type !== 'ctl' && parent) {
       const key = 'i' + parent.data.inputs.length + Math.random().toString(36).slice(2, 4);
       parent.data.inputs.push({ key, type: ts.type, label: ts.label });
       from = { node: from.node, port: key }; fs = { type: ts.type };
       this.editor.render();
     }
-    if (fs.type !== ts.type) return;
+    if (!compatible(fs, ts)) return;
     if (G.links.some((l) => l.from.node === from.node && l.from.port === from.port && l.to.node === to.node && l.to.port === to.port)) return;
-    G.links.push({ id: proj.uid('l'), from: { ...from }, to: { ...to } });
+    const link = { id: proj.uid('l'), from: { ...from }, to: { ...to } };
+    if (fs.type === 'ctl') {
+      // one knob per parameter: a new knob wire replaces the old one
+      // a knob wire picked up and dropped on the same kind of parameter keeps its range
+      const was = opts.was && G.nodes.find((n) => n.id === opts.was.node);
+      link.range = opts.range && was && was.type === toNode.type && opts.was.port === to.port ? { ...opts.range } : defaultRange(toNode, to.port);
+      G.links = G.links.filter((l) => !(l.to.node === to.node && l.to.port === to.port && G.nodes.some((n) => n.id === l.from.node && n.type === 'group_ctl')));
+    }
+    G.links.push(link);
     if (!silent) this.structureChanged();
   }
 
@@ -312,8 +340,7 @@ class App {
   removeSample(id) {
     this.project.samples = this.project.samples.filter((s) => s.id !== id);
     this.engine.buffers.delete(id);
-    const clear = (G) => G.nodes.forEach((n) => { if (n.params.sample === id) n.params.sample = ''; if (n.type === 'group') clear(n.data); });
-    clear(this.project);
+    proj.forEachGraph(this.project, (G) => G.nodes.forEach((n) => { if (n.params.sample === id) n.params.sample = ''; }));
     this.sampleChanged(null);
     this.commit();
   }
@@ -364,7 +391,10 @@ class App {
     for (const f of files) {
       if (/\.json$/i.test(f.name)) {
         const text = await f.text();
-        try { const j = JSON.parse(text); if (j.format === 'nodeaudio-presets') { await this.importPresets(j); continue; } } catch {}
+        let j = null;
+        try { j = JSON.parse(text); } catch {}
+        if (j && j.format === 'nodeaudio-presets') { await this.importPresets(j); continue; }
+        if (j && j.format === LIB_FORMAT) { await this.importLibrary(j); continue; }
         await this.openFile(f); return;
       }
       if (/^(audio|video)\//.test(f.type) || /\.(wav|mp3|ogg|flac|m4a|aiff?|webm|opus|mp4|mov)$/i.test(f.name)) {
@@ -404,7 +434,7 @@ class App {
     const o = this.outputs().find((x) => x.fid === fid);
     const n = Math.max(1, o.params.variants | 0), out = [];
     for (let v = 0; v < n; v++) out.push(await this.engine.renderWav(fid, this.project.export, v));
-    this.lastRender.set(o.params, out[0]);
+    this.lastRender.set(fid, out[0]);
     return out;
   }
 
@@ -502,7 +532,7 @@ class App {
   async viewRender(fid) {
     const o = this.outputs().find((x) => x.fid === fid);
     this.busy(true, `Rendering ${o.params.name}…`);
-    try { const r = await this.engine.renderWav(fid, this.project.export, 0); this.lastRender.set(o.params, r); this.rview.open(r); }
+    try { const r = await this.engine.renderWav(fid, this.project.export, 0); this.lastRender.set(fid, r); this.rview.open(r); }
     catch (e) { this.toast('Render failed: ' + e.message, 'err'); }
     this.busy(false);
     this.afterRender();
@@ -557,6 +587,118 @@ class App {
       if (x) x.addEventListener('click', async () => { this.userPresets.splice(+it.dataset.u, 1); await saveUserPresets(this.userPresets); this.renderPresets(); });
     });
   }
+  // ---------------------------------------------------------------- modules
+  /** The project's linked modules and the library: click or drag to add a copy. */
+  renderModules() {
+    const box = $('#modules');
+    if (!box) return;
+    const mods = Object.values(this.project.modules || {});
+    const libIds = new Set(mods.map((m) => m.libId).filter(Boolean));
+    let html = '<div class="pal-cat" style="--cat:#5ef2d0">In this project</div>';
+    html += mods.length ? mods.map((m) => {
+      const uses = proj.instancesOf(this.project, m.id).length;
+      const st = libStatus(this.project, m, this.libEntry(m));
+      const badge = st === 'newer' || st === 'diverged' ? '<span class="lib-badge" title="The library has a newer version: select a copy to update">update</span>' : '';
+      return `<div class="pal-item preset module" draggable="true" data-m="${esc(m.id)}" style="--cat:#5ef2d0" title="Click or drag onto the canvas to add a linked copy"><span class="sw"></span><span class="nm">${esc(m.name)}</span>${badge}<span class="uses">${uses}×</span>${uses ? '' : '<button class="x" title="Remove this unused module">✕</button>'}</div>`;
+    }).join('') : '<div class="empty">Select a group and pick <b>Make module</b>. Every copy of a module shares its contents; each copy keeps its own knob settings.</div>';
+    html += '<div class="pal-cat" style="--cat:#5ef2d0">Library</div>';
+    html += this.library.length ? this.library.map((e, i) => `<div class="pal-item preset lib" draggable="true" data-i="${i}" style="--cat:#5ef2d0" title="Saved in this browser, usable in any project. Click or drag to add a copy${e.samples && e.samples.length ? ` (brings ${e.samples.length} sample${e.samples.length > 1 ? 's' : ''})` : ''}"><span class="sw"></span><span class="nm">${esc(e.name)}</span><span class="uses">v${esc(e.rev)}${libIds.has(e.libId) ? ' · here' : ''}</span><button class="x" title="Delete from the library">✕</button></div>`).join('')
+      : '<div class="empty">Select a module copy and pick <b>Save to library</b> to use it in other projects.</div>';
+    box.innerHTML = html;
+    box.querySelectorAll('.module').forEach((it) => {
+      const id = it.dataset.m;
+      it.addEventListener('click', (e) => {
+        if (e.target.closest('.x')) { delete this.project.modules[id]; this.commit(); this.renderModules(); return; }
+        const r = $('#canvas').getBoundingClientRect();
+        this.editor.addInstance(id, this.editor.toWorld(r.left + r.width / 2 - 110, r.top + r.height / 2 - 80));
+      });
+      it.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-nodeaudio-module', id));
+    });
+    box.querySelectorAll('.lib').forEach((it) => {
+      const entry = this.library[+it.dataset.i];
+      it.addEventListener('click', async (e) => {
+        if (e.target.closest('.x')) {
+          if (!confirm(`Delete “${entry.name}” from the library? Projects that use it keep their copy.`)) return;
+          if (await this.storeLibrary(this.library.filter((x) => x !== entry))) this.renderModules();
+          return;
+        }
+        const r = $('#canvas').getBoundingClientRect();
+        this.addLibraryModule(entry, this.editor.toWorld(r.left + r.width / 2 - 110, r.top + r.height / 2 - 80));
+      });
+      it.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-nodeaudio-lib', entry.libId));
+    });
+    $('#module-btns').innerHTML = '<button class="link" data-a="imp" title="Import modules (.json)">Import</button><button class="link" data-a="exp" title="Export your library">Export</button>';
+    $('#module-btns [data-a="imp"]').onclick = () => $('#file-open').click();
+    $('#module-btns [data-a="exp"]').onclick = () => this.exportLibrary();
+  }
+
+  libEntry(def) { return def && def.libId ? this.library.find((e) => e.libId === def.libId) : null; }
+
+  /** Write the library; false (with a message) if storage is unreadable or the write failed. */
+  async storeLibrary(list) {
+    if (!this.libraryOk) { this.toast('The module library could not be read at startup, so it is not saved over: reload and try again', 'err'); return false; }
+    try { await saveLibrary(list); this.library = list; return true; }
+    catch (e) { console.warn(e); this.toast('Could not save the module library: ' + (e && e.message || e), 'err'); return false; }
+  }
+
+  /** Decode samples a module brought along, so its samplers sound right away. */
+  async addSamples(list) {
+    if (!list.length) return;
+    await Promise.all(list.map(async (s) => {
+      try { await this.engine.decode(s.id, proj.b64ToBytes(s.data)); } catch (e) { this.toast(`Could not decode ${s.name}: ${e.message || e}`, 'err'); }
+    }));
+    this.sampleChanged();
+    this.toast(`Added ${list.length} sample${list.length > 1 ? 's' : ''} the module plays`);
+  }
+
+  async addLibraryModule(entry, at) {
+    const { id, samples, existing } = addFromLibrary(this.project, entry);
+    await this.addSamples(samples);
+    const n = this.editor.addInstance(id, at);
+    if (!n && !existing) this.commit(); // could not place it here; keep the imported module anyway
+    if (existing && libStatus(this.project, this.project.modules[id], entry) === 'newer') this.toast(`The library has a newer “${entry.name}”: select a copy and pick Update`);
+  }
+
+  async saveToLibrary(defId) {
+    const def = this.project.modules[defId];
+    const prev = this.libEntry(def);
+    if (prev && (prev.rev || 0) > (def.libRev || 0) && !confirm(`The library's “${prev.name}” (v${prev.rev}) is newer than this project's (v${def.libRev || 0}). Overwrite it with this one?`)) return;
+    const entry = packModule(this.project, defId, prev);
+    if (!(await this.storeLibrary(prev ? this.library.map((e) => (e === prev ? entry : e)) : [...this.library.filter((e) => e.libId !== entry.libId), entry]))) return;
+    markSynced(this.project, defId, entry);
+    this.commit();
+    this.renderModules();
+    this.onSelection();
+    this.toast(`Saved “${entry.name}” to the library (v${entry.rev})${entry.samples.length ? ` with ${entry.samples.length} sample${entry.samples.length > 1 ? 's' : ''}` : ''}`);
+  }
+
+  async updateFromLibrary(defId) {
+    const def = this.project.modules[defId], entry = this.libEntry(def);
+    if (!entry) return;
+    if (libStatus(this.project, def, entry) === 'diverged' && !confirm(`“${def.name}” was changed in this project since it was saved. Updating replaces those changes with the library's v${entry.rev}. Continue?`)) return;
+    let samples;
+    try { samples = updateFromLibrary(this.project, defId, entry); }
+    catch (e) { this.toast('Could not update: ' + e.message, 'err'); return; }
+    await this.addSamples(samples);
+    this.editor.reresolvePath();
+    this.editor.render();
+    this.structureChanged();
+    this.onSelection();
+    this.toast(`Updated “${entry.name}” to v${entry.rev}`);
+  }
+
+  exportLibrary() {
+    if (!this.library.length) return this.toast('The module library is empty', 'err');
+    proj.download(new Blob([JSON.stringify({ format: LIB_FORMAT, entries: this.library })], { type: 'application/json' }), 'nodeaudio_modules.json');
+  }
+
+  async importLibrary(j) {
+    const { list, changed } = mergeEntries(this.library, j.entries || []);
+    if (changed && !(await this.storeLibrary(list))) return;
+    this.renderModules();
+    this.toast(changed ? `Imported ${changed} module${changed > 1 ? 's' : ''} into the library` : 'Nothing new: the library already has those modules');
+  }
+
   async savePreset() {
     const clip = this.editor.copy();
     if (!clip) return this.toast('Select some nodes to save as a preset', 'err');
@@ -679,6 +821,10 @@ class App {
       const type = e.dataTransfer.getData('application/x-nodeaudio-type');
       const sid = e.dataTransfer.getData('application/x-nodeaudio-sample');
       const clip = e.dataTransfer.getData('application/x-nodeaudio-clip');
+      const mod = e.dataTransfer.getData('application/x-nodeaudio-module');
+      if (mod) return void this.editor.addInstance(mod, at);
+      const lib = e.dataTransfer.getData('application/x-nodeaudio-lib');
+      if (lib) { const entry = this.library.find((x) => x.libId === lib); if (entry) this.addLibraryModule(entry, at); return; }
       if (type) return void this.editor.addNode(type, at);
       if (sid) return void this.addSampler(sid, at);
       if (clip) return void this.editor.paste(clip, at);
@@ -743,7 +889,7 @@ class App {
 
   bindKeys() {
     window.addEventListener('keydown', (e) => {
-      if (e.target.closest('input,select,textarea')) return;
+      if (e.target.closest('input,select,textarea,.sock-ed')) return;
       if ($('#codeview').classList.contains('open') || $('#renderview').classList.contains('open')) { if (e.key === 'Escape') { $('#codeview').classList.remove('open'); this.rview.close(); } return; }
       const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
       if (k === ' ') { e.preventDefault(); this.togglePlay(); }
@@ -833,6 +979,7 @@ class App {
     this.renderProject();
     this.renderExport();
     this.renderSamples();
+    this.renderModules();
     this.renderOutputsList();
     this.onSelection();
     this.updateUndo();
@@ -904,7 +1051,7 @@ class App {
     list.innerHTML = '';
     if (!outs.length && !gs.length) list.innerHTML = '<div class="empty">Add an Output node — each one is a cue.</div>';
     for (const o of outs) {
-      const P = o.params, r = this.lastRender.get(P), playing = this.engine.playing && this.engine.solo === o.fid;
+      const P = o.params, r = this.lastRender.get(o.fid), playing = this.engine.playing && this.engine.solo === o.fid;
       const it = document.createElement('div');
       it.className = 'cue' + (P.mute ? ' muted' : '') + (playing ? ' playing' : '');
       const len = (P.length || timelineSeconds(this.project)).toFixed(2) + ' s' + (P.loop ? '' : ` + ${P.tail}s tail`);
@@ -944,7 +1091,7 @@ class App {
     const parts = fid.split('/');
     this.editor.path = [];
     let G = this.project;
-    for (const gid of parts.slice(0, -1)) { const g = G.nodes.find((n) => n.id === gid); if (!g) break; this.editor.path.push(g); G = g.data; }
+    for (const gid of parts.slice(0, -1)) { const g = G.nodes.find((n) => n.id === gid); if (!g || g.type !== 'group') break; this.editor.path.push(g); G = g.data; }
     this.editor.render();
     const n = G.nodes.find((x) => x.id === parts[parts.length - 1]);
     if (n) { this.editor.select([n.id]); this.focusNode(n); }
@@ -960,6 +1107,8 @@ class App {
     const box = $('#inspect');
     if (!box) return;
     const ids = [...this.editor.sel];
+    const sl = !ids.length && this.editor.selLink && this.editor.G.links.find((l) => l.id === this.editor.selLink);
+    if (sl && this.editor.G.nodes.some((n) => n.id === sl.from.node && n.type === 'group_ctl')) return this.renderKnobWire(box, sl);
     if (ids.length !== 1) {
       box.innerHTML = ids.length
         ? `<div class="empty">${ids.length} nodes selected</div><div class="ins-btns"><button class="btn sm" data-a="group">Group (Ctrl G)</button><button class="btn sm" data-a="preset">Save as preset</button></div>`
@@ -968,20 +1117,115 @@ class App {
       const n = this.node(ids[0]);
       if (!n) return;
       const T = TYPES[n.type], c = CATEGORIES[T.cat];
-      const extra = n.type === 'group' ? '<button class="btn sm" data-a="enter">Enter (Tab)</button><button class="btn sm" data-a="ungroup">Ungroup</button>' : '';
-      const track = !this.editor.path.length && ['trigger', 'stepseq', 'pianoroll', 'sampler', 'osc', 'wavetable', 'gs_out', 'granular'].includes(n.type) && !this.project.song.tracks.some((t) => t.node === n.id) ? '<button class="btn sm" data-a="track">Add to arrangement</button>' : '';
+      const def = n.module && this.project.modules[n.module];
+      const extra = n.type === 'group' ? '<button class="btn sm" data-a="enter">Enter (Tab)</button><button class="btn sm" data-a="ungroup">Ungroup</button>'
+        + (def ? '<button class="btn sm" data-a="unique" title="Give this copy its own contents, unlinked from the module">Make unique</button>' : '<button class="btn sm" data-a="module" title="Turn this group into a linked module: copies you paste or add from the Modules list share their contents">Make module</button>') : '';
+      const fid = this.editor.fid(n);
+      const track = ['trigger', 'stepseq', 'pianoroll', 'sampler', 'osc', 'wavetable', 'gs_out', 'granular'].includes(n.type) && !this.project.song.tracks.some((t) => t.node === fid) ? '<button class="btn sm" data-a="track">Add to arrangement</button>' : '';
       const sedit = n.params.sample ? '<button class="btn sm" data-a="sample">Edit sample</button>' : '';
       box.innerHTML = `<div class="ins-title" style="--cat:${c.color}"><span class="sw"></span>${T.title}<span class="c">${c.label}</span></div><p>${T.desc || ''}</p><div class="ins-btns">${extra}${track}${sedit}<button class="btn sm" data-a="preset">Save as preset</button></div>`;
+      if (def) {
+        const uses = proj.instancesOf(this.project, n.module).length;
+        const f = document.createElement('label');
+        f.className = 'field sock-ed';
+        f.innerHTML = `<span>Module name · ${uses} cop${uses === 1 ? 'y' : 'ies'} share its contents</span><input value="${esc(def.name)}" spellcheck="false">`;
+        const i = f.querySelector('input');
+        i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') i.blur(); });
+        i.addEventListener('change', () => { def.name = i.value.trim() || def.name; this.commit(); this.renderModules(); this.editor.renderCrumbs(); });
+        box.appendChild(f);
+        const entry = this.libEntry(def), st = libStatus(this.project, def, entry);
+        const lib = document.createElement('div');
+        lib.className = 'sock-ed lib-row';
+        const msg = { none: 'Not in the library.', gone: 'Deleted from the library.', same: `In the library (v${def.libRev}).`, edited: `Changed since library v${def.libRev}.`, newer: `The library has v${entry && entry.rev} (this is v${def.libRev}).`, diverged: `Changed here, and the library has v${entry && entry.rev}.` }[st]; // esc()'d below
+        lib.innerHTML = `<div class="sock-ed-h">Library</div><p class="lib-msg">${esc(msg)}</p><div class="ins-btns">`
+          + (st === 'none' || st === 'gone' || st === 'edited' || st === 'diverged' ? `<button class="btn sm" data-l="save">${st === 'edited' || st === 'diverged' ? 'Save changes to library' : 'Save to library'}</button>` : '')
+          + (st === 'newer' || st === 'diverged' ? `<button class="btn sm accent" data-l="update">Update to v${esc(entry.rev)}</button>` : '') + '</div>';
+        lib.querySelectorAll('[data-l]').forEach((b) => b.addEventListener('click', () => (b.dataset.l === 'save' ? this.saveToLibrary(n.module) : this.updateFromLibrary(n.module))));
+        box.appendChild(lib);
+      }
+      const grp = n.type === 'group' ? n : ['group_in', 'group_out', 'group_ctl'].includes(n.type) ? this.editor.parent : null;
+      if (grp) this.renderSocketEditor(box, grp, { group_in: ['in'], group_out: ['out'], group_ctl: ['macro'] }[n.type] || ['in', 'out', 'macro']);
+      const kp = this.editor.parent && !T.internal ? T.params.filter((p) => knobbable(p) && !this.editor.drivenMap().has(n.id + '|p:' + p.key)) : [];
+      if (kp.length) {
+        const f = document.createElement('label');
+        f.className = 'field sock-ed';
+        f.innerHTML = `<span>Expose as a group knob</span><select><option value="">Choose a parameter…</option>${kp.map((p) => `<option value="${esc(p.key)}">${esc(p.label)}</option>`).join('')}</select>`;
+        f.querySelector('select').addEventListener('change', (e) => e.target.value && this.editor.exposeParam(n, e.target.value));
+        box.appendChild(f);
+      }
       box.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
         const a = b.dataset.a;
         if (a === 'enter') this.editor.enter(n);
         if (a === 'ungroup') this.editor.ungroup(n);
-        if (a === 'track') { this.arr.addTrack(n.id); this.showDock('song'); }
+        if (a === 'module') this.editor.makeModule(n);
+        if (a === 'unique') this.editor.makeUnique(n);
+        if (a === 'track') { this.arr.addTrack(fid); this.showDock('song'); }
         if (a === 'sample') this.openSampleEditor(n.params.sample);
       }));
     }
     box.querySelectorAll('[data-a="group"]').forEach((b) => b.addEventListener('click', () => this.editor.groupSelection()));
     box.querySelectorAll('[data-a="preset"]').forEach((b) => b.addEventListener('click', () => this.savePreset()));
+  }
+
+  /** Rename / reorder / delete a group's sockets, appended to the inspector. */
+  renderSocketEditor(box, group, dirs) {
+    for (const dir of dirs) {
+      const list = dir === 'in' ? group.data.inputs : dir === 'out' ? group.data.outputs : group.data.macros || [];
+      const sec = document.createElement('div');
+      sec.className = 'sock-ed';
+      const empty = dir === 'macro' ? 'No knobs yet. Inside the group, right-click a parameter and pick Expose, or add one here and wire it.'
+        : `None yet. Inside the group, drag a wire ${dir === 'in' ? 'from Group In’s' : 'to Group Out’s'} + socket.`;
+      sec.innerHTML = `<div class="sock-ed-h">${{ in: 'Inputs', out: 'Outputs', macro: 'Knobs' }[dir]}${dir === 'macro' ? '<button class="link" data-op="add">+ Add knob</button>' : ''}</div>` + (list.length
+        ? list.map((s, i) => `<div class="sock-ed-row" data-k="${esc(s.key)}"><i class="sock-dot ${dir === 'macro' ? 'knob' : esc(s.type)}"></i><input value="${esc(s.label)}" spellcheck="false" aria-label="Socket name"><button data-op="up" title="Move up"${i ? '' : ' disabled'}>↑</button><button data-op="down" title="Move down"${i < list.length - 1 ? '' : ' disabled'}>↓</button><button data-op="del" title="Delete socket and its wires">✕</button></div>`).join('')
+        : `<div class="empty">${empty}</div>`);
+      const add = sec.querySelector('[data-op="add"]');
+      if (add) add.addEventListener('click', () => { this.editor.addMacro(group, 'Knob'); this.editor.render(); this.structureChanged(); });
+      sec.querySelectorAll('.sock-ed-row').forEach((row) => {
+        const key = row.dataset.k, inp = row.querySelector('input');
+        inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') inp.blur(); });
+        inp.addEventListener('change', () => this.editor.socketOp(group, dir, key, 'rename', inp.value));
+        row.querySelectorAll('button').forEach((b) => {
+          // keep focus in the name box: a blur would rename (rebuilding this panel) and eat the click
+          b.addEventListener('mousedown', (e) => e.preventDefault());
+          b.addEventListener('click', () => {
+          const op = b.dataset.op;
+          const s = list.find((x) => x.key === key), name = inp.value.trim();
+          if (s && name && name !== s.label) s.label = name; // pending rename rides along with this op
+          if (op === 'del') this.editor.socketOp(group, dir, key, 'delete');
+          else this.editor.socketOp(group, dir, key, 'move', op === 'up' ? -1 : 1);
+          });
+        });
+      });
+      box.appendChild(sec);
+    }
+  }
+
+  /** Inspector for a selected knob wire: the range it sweeps on its parameter. */
+  renderKnobWire(box, l) {
+    const G = this.editor.G, t = G.nodes.find((n) => n.id === l.to.node), group = this.editor.parent;
+    const macro = ((group && group.data.macros) || []).find((m) => m.key === l.from.port);
+    if (!t || !macro) { box.innerHTML = '<div class="empty">Select a node to see what it does.</div>'; return; }
+    const spec = t.type === 'group' ? null : TYPES[t.type].params.find((p) => 'p:' + p.key === l.to.port);
+    const tname = t.type === 'group' ? `${t.params.name || 'Group'} · ${((t.data.macros || []).find((m) => 'm:' + m.key === l.to.port) || {}).label || 'knob'}` : `${TYPES[t.type].title} · ${spec ? spec.label : l.to.port}`;
+    const lim = spec || { min: 0, max: 1, step: 0.001 };
+    const r = l.range || defaultRange(t, l.to.port);
+    box.innerHTML = `<div class="ins-title" style="--cat:${CATEGORIES.group.color}"><span class="sw"></span>Knob wire<span class="c">Groups</span></div>
+      <p><b>${esc(macro.label)}</b> → ${esc(tname)}. The knob sweeps this range${spec && spec.unit ? ` (${esc(spec.unit)})` : ''}, along the parameter’s own curve. Make From larger than To to reverse it.</p>
+      <div class="sock-ed knob-range"><label class="field"><span>From (knob at 0)</span><input type="number" data-r="min" step="${lim.step || 'any'}" min="${lim.min}" max="${lim.max}" value="${r.min}"></label>
+      <label class="field"><span>To (knob at 1)</span><input type="number" data-r="max" step="${lim.step || 'any'}" min="${lim.min}" max="${lim.max}" value="${r.max}"></label>
+      <div class="ins-btns"><button class="btn sm" data-a="swap">Reverse</button><button class="btn sm" data-a="full">Full range</button><button class="btn sm" data-a="del">Remove wire</button></div></div>`;
+    const set = (nr) => {
+      const c = (v) => Math.max(lim.min, Math.min(lim.max, v));
+      l.range = { min: c(nr.min), max: c(nr.max) };
+      this.engine.rebuild(); this.commit(); this.editor.updateDriven(); this.renderKnobWire(box, l);
+    };
+    box.querySelectorAll('input').forEach((i) => {
+      i.addEventListener('keydown', (e) => e.stopPropagation());
+      i.addEventListener('change', () => { const v = parseFloat(i.value); if (isFinite(v)) set({ ...(l.range || r), [i.dataset.r]: v }); });
+    });
+    box.querySelector('[data-a="swap"]').addEventListener('click', () => set({ min: r.max, max: r.min }));
+    box.querySelector('[data-a="full"]').addEventListener('click', () => set(defaultRange(t, l.to.port)));
+    box.querySelector('[data-a="del"]').addEventListener('click', () => { this.editor.selLink = l.id; this.editor.deleteSelection(); });
   }
 
   updateUndo() {

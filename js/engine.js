@@ -5,7 +5,7 @@
 // very same compile in an OfflineAudioContext, so a rendered .wav is the patch you
 // were listening to.
 
-import { TYPES, POLY_AWARE, flat, setp, rng } from './nodes.js';
+import { TYPES, POLY_AWARE, flat, setp, rng, knobValue, defaultRange } from './nodes.js';
 import { GS_TYPES, evaluate as gsEvaluate, cueKey, MIX_RATE } from './gamesynth.js';
 import { ensureWorklets } from './worklets.js';
 import { makeBus } from './gamebus.js';
@@ -23,33 +23,121 @@ export function timelineSeconds(project) { return project.song?.enabled ? songSe
 
 // ---------------------------------------------------------------- flattening
 
+/** A group's knob values: stored on the group node, falling back to each knob's default. */
+export function knobValues(group) {
+  const out = {};
+  for (const m of (group.data && group.data.macros) || []) {
+    const v = group.values && group.values[m.key];
+    out[m.key] = v != null ? v : m.def != null ? m.def : 0.5;
+  }
+  return out;
+}
+
 /**
  * Inline every group into one flat graph. Inner node ids become "<groupId>/<id>"; the
  * params objects are shared with the project (not copied) so live edits reach the
- * running graph. Group In/Out become relay nodes that are then contracted away.
+ * running graph. Group In/Out and Controls become relay nodes that are then contracted away.
+ *
+ * Group knobs: a knob wire from a group's Controls node sets the parameter it reaches
+ * (the node then gets its own params copy, with that key `locked` against live edits of
+ * the shared params). Audio patched into a knob's socket ('m:<key>') reaches each driven
+ * modulatable parameter through a hidden macro_scale gain of (range max - min).
+ * The root call also returns `drives`: what each knob ("<groupFid>#<key>") moves, so the
+ * engine can turn a knob live without rebuilding.
  */
-export function flatten(graph, prefix = '') {
+export function flatten(graph, prefix = '', knobs = null, acc = null) {
+  const root = !acc;
+  acc = acc || { drives: [], driven: new Set(), mods: [], names: [], groups: new Map() };
   const nodes = [], links = [], relays = new Set();
+  const byLocal = new Map(graph.nodes.map((n) => [n.id, n]));
+  const ctl = graph.nodes.find((n) => n.type === 'group_ctl');
+  const gfid = prefix.slice(0, -1);
+  const over = new Map(), subKnobs = new Map();
+  const at = (m, k) => m.get(k) || m.set(k, {}).get(k);
+  for (const l of ctl ? graph.links : []) {
+    if (l.from.node !== ctl.id) continue;
+    const t = byLocal.get(l.to.node), k = knobs && knobs[l.from.port];
+    if (!t) continue;
+    const range = l.range || defaultRange(t, l.to.port), knob = gfid + '#' + l.from.port;
+    if (t.type === 'group' && l.to.port.startsWith('m:')) {
+      const key = l.to.port.slice(2), sub = prefix + t.id;
+      acc.drives.push({ knob, group: sub, key, range });
+      acc.driven.add(sub + '#' + key);
+      if (k != null) at(subKnobs, t.id)[key] = knobValue(null, range, k);
+    } else if (l.to.port.startsWith('p:')) {
+      const param = l.to.port.slice(2), spec = TYPES[t.type] && TYPES[t.type].params.find((p) => p.key === param);
+      if (!spec) continue;
+      acc.drives.push({ knob, id: prefix + t.id, param, range, spec });
+      if (k != null) at(over, t.id)[param] = knobValue(spec, range, k);
+    }
+  }
   const gid = new Map();
   for (const n of graph.nodes) {
     if (n.type === 'group') {
-      const sub = flatten(n.data, prefix + n.id + '/');
-      nodes.push(...sub.nodes); links.push(...sub.links);
-      sub.relays.forEach((r) => relays.add(r));
-      const gi = n.data.nodes.find((x) => x.type === 'group_in'), go = n.data.nodes.find((x) => x.type === 'group_out');
-      gid.set(n.id, { gi: gi && prefix + n.id + '/' + gi.id, go: go && prefix + n.id + '/' + go.id });
-    } else if (n.type === 'group_in' || n.type === 'group_out') {
+      if (n.module && acc.mods.includes(n.module)) continue; // a module inside itself: never expand
+      const sub = prefix + n.id;
+      (acc.groups.get(n) || acc.groups.set(n, []).get(n)).push(sub); // a group node inside a module stands for one group per copy
+      if (n.module) { acc.mods.push(n.module); acc.names.push(n.params.name || 'module'); }
+      const f = flatten(n.data, sub + '/', { ...knobValues(n), ...(subKnobs.get(n.id) || {}) }, acc);
+      if (n.module) { acc.mods.pop(); acc.names.pop(); }
+      nodes.push(...f.nodes); links.push(...f.links);
+      f.relays.forEach((r) => relays.add(r));
+      const find = (type) => { const x = n.data.nodes.find((y) => y.type === type); return x && sub + '/' + x.id; };
+      gid.set(n.id, { gi: find('group_in'), go: find('group_out'), gc: find('group_ctl') });
+    } else if (n.type === 'group_in' || n.type === 'group_out' || n.type === 'group_ctl') {
       relays.add(prefix + n.id);
-    } else nodes.push({ ...n, id: prefix + n.id, local: n.id, src: n });
+    } else {
+      let o = over.get(n.id);
+      // a cue inside a module copy is that copy's cue: prefix the copies' names so each exports separately
+      if ((n.type === 'output' || n.type === 'gs_out') && acc.names.length) o = { ...o, name: [...acc.names, n.params.name].join('_') };
+      nodes.push({ ...n, id: prefix + n.id, local: n.id, src: n, srcParams: n.params, params: o ? { ...n.params, ...o } : n.params, ...(o ? { locked: new Set(Object.keys(o).filter((k) => k !== 'name')) } : {}) });
+    }
   }
-  for (const l of graph.links) {
+  graph.links.forEach((l, i) => {
+    if (ctl && l.from.node === ctl.id) {
+      const t = byLocal.get(l.to.node);
+      if (!t) return;
+      const g = gid.get(t.id);
+      const mod = g ? l.to.port.startsWith('m:') && g.gc : (TYPES[t.type].params.find((p) => 'p:' + p.key === l.to.port) || {}).mod;
+      if (!mod) return;
+      const range = l.range || defaultRange(t, l.to.port);
+      const sid = prefix + ctl.id + '~' + (l.id || i);
+      nodes.push({ id: sid, local: sid, type: 'macro_scale', src: null, params: { gain: range.max - range.min } });
+      links.push({ from: { node: prefix + ctl.id, port: l.from.port }, to: { node: sid, port: 'in' } });
+      links.push({ from: { node: sid, port: 'out' }, to: g ? { node: g.gc, port: l.to.port.slice(2) } : { node: prefix + t.id, port: l.to.port } });
+      return;
+    }
     let from = { node: prefix + l.from.node, port: l.from.port }, to = { node: prefix + l.to.node, port: l.to.port };
-    if (gid.has(l.from.node)) { const g = gid.get(l.from.node); if (!g.go) continue; from = { node: g.go, port: l.from.port }; }
-    if (gid.has(l.to.node)) { const g = gid.get(l.to.node); if (!g.gi) continue; to = { node: g.gi, port: l.to.port }; }
+    if (gid.has(l.from.node)) { const g = gid.get(l.from.node); if (!g.go) return; from = { node: g.go, port: l.from.port }; }
+    if (gid.has(l.to.node)) {
+      const g = gid.get(l.to.node);
+      if (l.to.port.startsWith('m:')) { if (!g.gc) return; to = { node: g.gc, port: l.to.port.slice(2) }; }
+      else { if (!g.gi) return; to = { node: g.gi, port: l.to.port }; }
+    }
     links.push({ from, to });
+  });
+  if (!root) return { nodes, links, relays };
+  // copies of one module are often named alike: keep every cue name distinct
+  const seen = new Set(nodes.filter((n) => (n.type === 'output' || n.type === 'gs_out') && n.params === n.srcParams).map((n) => n.params.name));
+  for (const n of nodes) {
+    if ((n.type !== 'output' && n.type !== 'gs_out') || n.params === n.srcParams) continue;
+    let name = n.params.name;
+    for (let i = 2; seen.has(name); i++) name = `${n.params.name}_${i}`;
+    n.params.name = name;
+    seen.add(name);
   }
-  if (prefix) return { nodes, links, relays };
-  return { nodes, links: contract(links, relays) };
+  return { ...pruneScales(nodes, contract(links, relays)), drives: acc.drives, driven: acc.driven, groups: acc.groups };
+}
+
+/** Drop knob-scale gains that nothing feeds (a knob socket with no audio patched in). */
+function pruneScales(nodes, links) {
+  for (;;) {
+    const fed = new Set(links.map((l) => l.to.node));
+    const dead = new Set(nodes.filter((n) => n.type === 'macro_scale' && !fed.has(n.id)).map((n) => n.id));
+    if (!dead.size) return { nodes, links };
+    nodes = nodes.filter((n) => !dead.has(n.id));
+    links = links.filter((l) => !dead.has(l.from.node));
+  }
 }
 
 function contract(links, relays) {
@@ -106,7 +194,7 @@ export function makeAllocator(V) {
 
 // ---------------------------------------------------------------- song
 
-/** Clip windows for a node on the arrangement, in seconds. */
+/** Clip windows for a node (by flattened id) on the arrangement, in seconds. */
 export function clipsFor(project, nodeId) {
   const song = project.song;
   if (!song || !song.enabled) return null;
@@ -191,7 +279,6 @@ function compile(ctx, project, g, opts) {
   const linksInto = (id, port) => g.links.filter((l) => l.to.node === id && l.to.port === port);
   const clipCache = new Map();
   const clipsOf = (n) => {
-    if (n.id.includes('/')) return null; // only root-level nodes live on the arrangement
     if (!clipCache.has(n.id)) clipCache.set(n.id, clipsFor(project, n.id));
     return clipCache.get(n.id);
   };
@@ -221,8 +308,10 @@ function compile(ctx, project, g, opts) {
     const n = byId.get(id), T = TYPES[n.type];
     consumers.push({ id, n, i, T, connected: linksInto(id, 'notes').length > 0, clips: clipsOf(n), alloc: makeAllocator(voicesOf.get(id) || 1), routes: liveRoutes(id) });
   }
+  // every running node a project params object feeds (a group's knob wires give a node its
+  // own params copy; Phase 3's linked modules feed one params object to many nodes)
   const byParams = new Map();
-  for (const n of g.nodes) byParams.set(n.params, n.id);
+  for (const n of g.nodes) { const k = n.srcParams || n.params; (byParams.get(k) || byParams.set(k, []).get(k)).push(n.id); }
 
   return {
     inst, consumers, active, byParams, byId,
@@ -334,7 +423,8 @@ export class Engine {
   get L() {
     const p = this.getProject();
     if (this.solo) {
-      const o = flatten(p).nodes.find((n) => n.id === this.solo);
+      // the running graph's flatten (this getter runs every frame): flatten only when idle
+      const o = ((this.graph && this.flat) || flatten(p)).nodes.find((n) => n.id === this.solo);
       if (o && o.params.length > 0) return o.params.length;
     }
     return Math.max(0.05, timelineSeconds(p));
@@ -414,7 +504,7 @@ export class Engine {
   }
 
   _tailGuess() {
-    return Math.max(0.5, ...flatten(this.getProject()).nodes.filter((n) => n.type === 'output').map((n) => n.params.tail || 0));
+    return Math.max(0.5, ...((this.graph && this.flat) || flatten(this.getProject())).nodes.filter((n) => n.type === 'output').map((n) => n.params.tail || 0));
   }
 
   _halt() {
@@ -447,8 +537,16 @@ export class Engine {
   /** Live edit of a parameter. Found by params identity, so it works inside groups. */
   setParam(params, key, value) {
     if (!this.graph) return;
-    const id = this.graph.byParams.get(params);
-    if (id == null) return;
+    for (const id of this.graph.byParams.get(params) || []) {
+      const n = this.graph.byId.get(id);
+      if (n.locked && n.locked.has(key)) continue; // a group knob holds this one
+      if (n.params !== params) n.params[key] = value;
+      if (this._apply(id, key, value) === 'rebuilt') return;
+    }
+  }
+
+  /** Push one parameter value into a running node. Returns 'rebuilt' if it had to rebuild. */
+  _apply(id, key, value, soon = false) {
     const n = this.graph.byId.get(id);
     if (n && GS_TYPES[n.type] && n.type !== 'gs_out') { this.rebuildSoon(); return; }
     const i = this.graph.inst.get(id);
@@ -458,15 +556,51 @@ export class Engine {
     if (r === true) return;
     const p = i.params && i.params[key];
     if (r !== null && p) { setp(p, value, t); return; }
-    if (r === null || (!p && !i.set)) this.rebuild();
+    if (r === null || (!p && !i.set)) { if (soon) { this.rebuildSoon(); return; } this.rebuild(); return 'rebuilt'; }
   }
 
-  idOf(params) { return this.graph ? this.graph.byParams.get(params) : null; }
-  isActive(params) { const id = this.idOf(params); return !!(id && this.graph.active.has(id)); }
+  /**
+   * Turn a group knob live. gfid: the group's flattened id; v: 0..1. Follows the knob's
+   * wires into parameters and into nested groups' knobs. Returns false if a knob wire
+   * from an outer group holds this knob (the edit then has no effect).
+   */
+  /**
+   * Turn knob `key` of group node `group` live, in every running group that node stands
+   * for (one per copy when it sits inside a module). `gfid` is the one being edited.
+   */
+  setKnobOf(group, gfid, key, v) {
+    if (!this.graph || !this.flat) return true;
+    const fids = (this.flat.groups && this.flat.groups.get(group)) || [gfid];
+    if (fids.every((f) => this.flat.driven.has(f + '#' + key))) return false;
+    for (const f of fids) if (!this.flat.driven.has(f + '#' + key)) this._knob(f + '#' + key, v, 0);
+    return true;
+  }
+
+  setKnob(gfid, key, v) {
+    if (!this.graph || !this.flat) return true;
+    if (this.flat.driven.has(gfid + '#' + key)) return false;
+    this._knob(gfid + '#' + key, v, 0);
+    return true;
+  }
+  _knob(knob, v, depth) {
+    if (depth > 32) return;
+    for (const d of this.flat.drives) {
+      if (d.knob !== knob) continue;
+      if (d.group) { this._knob(d.group + '#' + d.key, knobValue(null, d.range, v), depth + 1); continue; }
+      const n = this.graph.byId.get(d.id);
+      if (!n) continue;
+      const val = knobValue(d.spec, d.range, v);
+      n.params[d.param] = val;
+      this._apply(d.id, d.param, val, true); // structural params (voices…) rebuild once the knob settles
+    }
+  }
+
+  idOf(params) { const ids = this.graph && this.graph.byParams.get(params); return ids ? ids[0] : null; }
+  isActive(params) { const ids = this.graph && this.graph.byParams.get(params); return !!(ids && ids.some((id) => this.graph.active.has(id))); }
   analyserFor(params) { const id = this.idOf(params); const i = id && this.graph.inst.get(id); return i && i.analyser; }
   /** Analysers for a visualiser: a Scope node's (by params), or the master output. */
-  vizSource(params) {
-    if (params) { const id = this.idOf(params), i = id && this.graph.inst.get(id); return i && i.analyser ? { mono: i.analyser, L: i.aL, R: i.aR } : null; }
+  vizSource(params, fid = null) {
+    if (params) { const id = fid && this.graph && this.graph.inst.has(fid) ? fid : this.idOf(params), i = id && this.graph.inst.get(id); return i && i.analyser ? { mono: i.analyser, L: i.aL, R: i.aR } : null; }
     return this.analyser && (this.playing || this.idle) ? { mono: this.analyser, L: this.aL, R: this.aR } : null;
   }
 

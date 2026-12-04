@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "description": "Static site; package.json only exists so Node runs the tests as ES modules.",
-  "scripts": { "test": "node --test tests/" }
+  "scripts": { "test": "node --test tests/*.test.js", "smoke": "node ci/smoke.cjs" }
 }

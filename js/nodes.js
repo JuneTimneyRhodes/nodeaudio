@@ -35,6 +35,57 @@ export const setp = (param, v, t) => {
   for (const p of flat(param)) { p.cancelScheduledValues(t); p.setTargetAtTime(v, t, 0.012); }
 };
 
+// --- value mapping: the curve a slider (or a group knob) moves a parameter along ---------
+
+const clampv = (v, a, b) => Math.max(a, Math.min(b, v));
+export function curveOf(spec) {
+  if (spec.curve === 'log') return spec.min > 0 ? 'log' : 'cube';
+  if (spec.max - spec.min > 2000) return 'cube';
+  return 'lin';
+}
+export function toNorm(spec, v) {
+  const c = curveOf(spec);
+  if (c === 'log') return Math.log(v / spec.min) / Math.log(spec.max / spec.min);
+  if (c === 'cube') {
+    const m = Math.max(Math.abs(spec.min), Math.abs(spec.max));
+    const x = Math.cbrt(v / m);
+    return spec.min < 0 ? (x + 1) / 2 : x;
+  }
+  return (v - spec.min) / (spec.max - spec.min);
+}
+export function fromNorm(spec, n) {
+  n = clampv(n, 0, 1);
+  const c = curveOf(spec);
+  let v;
+  if (c === 'log') v = spec.min * Math.pow(spec.max / spec.min, n);
+  else if (c === 'cube') {
+    const m = Math.max(Math.abs(spec.min), Math.abs(spec.max));
+    const x = spec.min < 0 ? n * 2 - 1 : n;
+    v = x * x * x * m;
+  } else v = spec.min + n * (spec.max - spec.min);
+  return quant(spec, v);
+}
+export function quant(spec, v) {
+  const s = spec.step || 0.001;
+  v = Math.round(v / s) * s;
+  return clampv(parseFloat(v.toFixed(6)), spec.min, spec.max);
+}
+
+/**
+ * Where a group knob at k (0..1) puts a parameter whose range is {min, max}. Moves along
+ * the parameter's own slider curve, so a cutoff knob sweeps logarithmically. With no
+ * spec (another group's knob) the mapping is linear.
+ */
+export function knobValue(spec, range, k) {
+  k = clampv(+k || 0, 0, 1);
+  if (!spec) return range.min + k * (range.max - range.min);
+  const a = toNorm(spec, range.min), b = toNorm(spec, range.max);
+  return fromNorm(spec, a + k * (b - a));
+}
+
+/** Parameters a group knob can drive (numbers and notes). */
+export const knobbable = (spec) => spec.type === 'number' || spec.type === 'note';
+
 const WAVES = ['sine', 'square', 'sawtooth', 'triangle'];
 const VOICES = { key: 'voices', label: 'Voices', type: 'number', min: 1, max: 16, step: 1, def: 1, hint: 'Polyphony: notes that overlap each get a voice' };
 
@@ -184,7 +235,7 @@ export const CATEGORIES = {
   out: { label: 'Output', color: '#4dffa6' },
 };
 
-export const POLY_AWARE = new Set(['adsr', 'filter', 'gain', 'distort', 'pan']);
+export const POLY_AWARE = new Set(['adsr', 'filter', 'gain', 'distort', 'pan', 'macro_scale']);
 
 export const TYPES = {
   // ---------------------------------------------------------------- sequence
@@ -884,6 +935,19 @@ export const TYPES = {
     desc: 'Signals leaving the group. Drop a wire on + to make a new socket.',
     params: [],
   },
+  group_ctl: {
+    title: 'Controls', cat: 'group', width: 230, internal: true,
+    desc: 'The knobs on this group\'s face. Wire a knob to any parameter (its sockets appear while you drag) to drive it; select the wire to set the range it sweeps. Right-click a parameter and pick Expose for a one-step knob.',
+    params: [],
+  },
+  // inserted by flatten() between a knob's modulation socket and each parameter it drives
+  macro_scale: {
+    title: 'Knob scale', cat: 'group', internal: true, hidden: true,
+    inputs: [{ key: 'in', type: 'audio', label: 'In' }],
+    outputs: [{ key: 'out', type: 'audio', label: 'Out' }],
+    params: [{ key: 'gain', label: 'Gain', type: 'number', min: -1e9, max: 1e9, def: 1 }],
+    build(ctx, P, env, V) { const gs = voices(V, () => { const g = ctx.createGain(); g.gain.value = P.gain; return g; }); return { inputs: { in: gs }, outputs: { out: gs } }; },
+  },
 
   ...GS_TYPES,
 
@@ -927,14 +991,33 @@ export function defaultParams(type) {
 export function outputsOf(node, parent) {
   if (node.type === 'group') return node.data.outputs || [];
   if (node.type === 'group_in') return [...((parent && parent.data.inputs) || []), NEW_SOCKET];
+  if (node.type === 'group_ctl') return ((parent && parent.data.macros) || []).map((m) => ({ key: m.key, type: 'ctl', label: m.label }));
   return TYPES[node.type].outputs || [];
 }
 
+/**
+ * Input sockets. Parameter sockets carry `param`: modulatable ones are audio (◆), other
+ * numbers are 'ctl' sockets that only a group knob can drive. A group's knobs are audio
+ * sockets keyed 'm:<knob>' (patch audio there to modulate the knob).
+ */
 export function inputsOf(node, parent) {
-  if (node.type === 'group') return node.data.inputs || [];
+  if (node.type === 'group') return [...(node.data.inputs || []), ...(node.data.macros || []).map((m) => ({ key: 'm:' + m.key, type: 'audio', label: m.label, param: m.key, knob: true }))];
   if (node.type === 'group_out') return [...((parent && parent.data.outputs) || []), NEW_SOCKET];
   const T = TYPES[node.type];
-  return [...(T.inputs || []), ...T.params.filter((p) => p.mod).map((p) => ({ key: 'p:' + p.key, type: 'audio', label: p.label, param: p.key }))];
+  return [...(T.inputs || []), ...T.params.filter((p) => p.mod || knobbable(p)).map((p) => ({ key: 'p:' + p.key, type: p.mod ? 'audio' : 'ctl', label: p.label, param: p.key }))];
+}
+
+/** Can a wire run from output socket `fs` to input socket `ts`? Knob wires reach any parameter socket. */
+export function compatible(fs, ts) {
+  if (fs.type === 'ctl') return !!ts.param;
+  return fs.type === ts.type;
+}
+
+/** The knob range a fresh knob wire to (node, port) starts with: the parameter's full range. */
+export function defaultRange(node, port) {
+  if (port.startsWith('m:')) return { min: 0, max: 1 };
+  const spec = TYPES[node.type] && TYPES[node.type].params.find((p) => 'p:' + p.key === port);
+  return spec ? { min: spec.min, max: spec.max } : { min: 0, max: 1 };
 }
 
 /** Input sockets for a type (no group context) — used by the add menu. */

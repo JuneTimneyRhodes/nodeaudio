@@ -3,7 +3,7 @@
 // source like a Sampler (each clip plays the sample from its offset to the clip end).
 
 import { TYPES, CATEGORIES } from './nodes.js';
-import { uid } from './project.js';
+import { uid, nodeIndex, pruneTracks } from './project.js';
 import { longPress } from './touch.js';
 import { drawWave } from './editor.js';
 
@@ -46,30 +46,40 @@ export class Arrangement {
   get song() { return this.app.project.song; }
   get spb() { return 60 / this.app.project.bpm; }
 
-  nodeOf(t) { return this.app.project.nodes.find((n) => n.id === t.node); }
-  label(n) {
+  /** Tracks name nodes by flattened id, so a sequencer inside a group (or a module copy) can be one. */
+  // rebuilt on every render(), which every structure change, undo and load triggers
+  get index() { return this._idx || this.reindex(); }
+  reindex() { return (this._idx = nodeIndex(this.app.project)); }
+  nodeOf(t) { const e = this.index.get(t.node); return e && e.node; }
+  label(n, fid) {
     if (!n) return '?';
     const T = TYPES[n.type];
     const s = n.params.sample && this.app.project.samples.find((x) => x.id === n.params.sample);
-    return n.params.name && n.type !== 'group' ? n.params.name : s ? s.name : T.title;
+    const own = n.params.name && n.type !== 'group' ? n.params.name : s ? s.name : T.title;
+    const e = fid && this.index.get(fid);
+    return e && e.path.length ? e.path.map((g) => g.params.name || 'Group').join(' › ') + ' › ' + own : own;
   }
 
   render() {
     const s = this.song;
     this.el.querySelector('.ar-on').checked = s.enabled;
     this.el.querySelector('.ar-bars').value = s.bars;
-    const avail = this.app.project.nodes.filter((n) => TRACKABLE.has(n.type) && !s.tracks.some((t) => t.node === n.id));
+    pruneTracks(this.app.project); // a header per lane: no track may point at nothing
+    this.reindex();
+    const avail = [...this.index].filter(([fid, e]) => TRACKABLE.has(e.node.type) && !s.tracks.some((t) => t.node === fid));
     const add = this.el.querySelector('.ar-add');
-    add.innerHTML = `<option value="">+ Track…</option>` + avail.map((n) => `<option value="${n.id}">${TYPES[n.type].title}${this.label(n) !== TYPES[n.type].title ? ' — ' + esc(this.label(n)) : ''}</option>`).join('');
+    add.innerHTML = `<option value="">+ Track…</option>` + avail.map(([fid, e]) => `<option value="${esc(fid)}">${TYPES[e.node.type].title}${this.label(e.node, fid) !== TYPES[e.node.type].title ? ' — ' + esc(this.label(e.node, fid)) : ''}</option>`).join('');
     this.heads.innerHTML = `<div class="ar-spacer"></div>` + s.tracks.map((t) => {
-      const n = this.nodeOf(t), c = CATEGORIES[TYPES[n.type].cat].color;
-      return `<div class="ar-head${t.mute ? ' muted' : ''}" data-t="${t.id}" style="--cat:${c}"><span class="sw"></span><span class="nm" title="${esc(this.label(n))}">${esc(this.label(n))}</span><button class="m" title="Mute">M</button><button class="x" title="Remove track">✕</button></div>`;
+      const n = this.nodeOf(t);
+      if (!n) return '';
+      const c = CATEGORIES[TYPES[n.type].cat].color;
+      return `<div class="ar-head${t.mute ? ' muted' : ''}" data-t="${t.id}" style="--cat:${c}"><span class="sw"></span><span class="nm" title="${esc(this.label(n, t.node))}">${esc(this.label(n, t.node))}</span><button class="m" title="Mute">M</button><button class="x" title="Remove track">✕</button></div>`;
     }).join('') + (s.tracks.length ? '' : `<div class="ar-empty">Add a track with “+ Track”. Each track plays one node (sequencer or sampler) only inside its clips.</div>`);
     this.heads.querySelectorAll('.ar-head').forEach((h) => {
       const t = s.tracks.find((x) => x.id === h.dataset.t);
       h.querySelector('.m').addEventListener('click', () => { t.mute = !t.mute; this.changed(); });
       h.querySelector('.x').addEventListener('click', () => { s.tracks = s.tracks.filter((x) => x !== t); s.clips = s.clips.filter((c) => c.track !== t.id); this.changed(); });
-      h.querySelector('.nm').addEventListener('click', () => { const n = this.nodeOf(t); this.app.editor.goTo(0); this.app.editor.select([n.id]); this.app.focusNode(n); });
+      h.querySelector('.nm').addEventListener('click', () => this.app.reveal(t.node));
     });
     this.layout();
   }
@@ -85,7 +95,8 @@ export class Arrangement {
   }
 
   addTrack(nodeId) {
-    const n = this.app.project.nodes.find((x) => x.id === nodeId);
+    const n = this.reindex().get(nodeId)?.node;
+    if (!n) return;
     const t = { id: uid('t'), node: nodeId, mute: false };
     this.song.tracks.push(t);
     this.song.clips.push({ id: uid('c'), track: t.id, start: 0, len: this.defaultLen(n), offset: 0 });
@@ -135,12 +146,14 @@ export class Arrangement {
     const h = this.hit(e);
     if (h.clip) {
       const n = this.nodeOf(h.track);
+      if (!n) return;
       if (n.type === 'pianoroll') this.app.openPianoRoll(n);
       if (n.type === 'sampler' && n.params.sample) this.app.openSampleEditor(n.params.sample);
       return;
     }
     if (h.track) {
       const n = this.nodeOf(h.track);
+      if (!n) return;
       this.song.clips.push({ id: uid('c'), track: h.track.id, start: Math.max(0, Math.floor(h.p.beat / this.snap) * this.snap), len: this.defaultLen(n), offset: 0 });
       this.changed();
     }
@@ -199,7 +212,9 @@ export class Arrangement {
     for (const c of s.clips) {
       const ti = s.tracks.findIndex((t) => t.id === c.track);
       if (ti < 0) continue;
-      const t = s.tracks[ti], n = this.nodeOf(t), col = CATEGORIES[TYPES[n.type].cat].color;
+      const t = s.tracks[ti], n = this.nodeOf(t);
+      if (!n) continue;
+      const col = CATEGORIES[TYPES[n.type].cat].color;
       const x = c.start * bw, y = RULER + ti * ROW + 4, w = Math.max(4, c.len * bw - 1), h = ROW - 8;
       g.globalAlpha = t.mute ? 0.35 : 1;
       g.fillStyle = col + '33'; g.strokeStyle = col;

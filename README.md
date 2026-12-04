@@ -17,7 +17,7 @@ ES modules need to be served over http (not `file://`):
 python -m http.server 5517
 ```
 
-Then open <http://localhost:5517>. Run the tests with `node --test tests/`.
+Then open <http://localhost:5517>. Run the unit tests with `npm test`, and the browser smoke test (needs Playwright with Chromium) with `npm run smoke`. CI runs both on every pull request.
 
 ## Templates
 
@@ -43,6 +43,24 @@ on empty canvas to add a node already connected. **Ctrl G** collapses a selectio
 a **Group** (Tab to enter/leave, Ctrl Shift G to ungroup); drop a wire on a group's `+`
 socket to add a socket. Save any selection as a **preset**; presets export/import as JSON.
 
+**Groups as instruments.** Select a group to rename, reorder or delete its sockets in
+the Inspector. Give it **knobs**: inside the group, right-click any number parameter
+and pick *Expose*, or add a knob on the **Controls** node and wire it to as many
+parameters as you like (their knob sockets appear while you drag). A knob sweeps the
+range you set on its wire (select the wire; From > To reverses it) along each
+parameter's own curve. The knobs sit on the group's face, each with a ◆ socket:
+patch an LFO there to modulate everything the knob drives. Knobs can drive the knobs
+of groups nested inside.
+
+**Modules.** *Make module* turns a group into a linked module: copies you add from the
+Modules list, paste or duplicate share its contents (edit inside any copy and all of
+them change; the breadcrumbs say so), while each copy keeps its own name, knob
+settings and arrangement tracks. *Make unique* detaches one copy. *Save to library*
+keeps a module in the browser for every project, together with the modules it uses
+and the samples it plays; the Inspector shows whether a copy is in sync, edited, or
+behind the library, and offers *Save changes* / *Update*. The library exports and
+imports as one JSON file.
+
 **Synthesis.** Oscillator (unison + spread, pitch sweep, glide), Wavetable (8-frame
 morph, built-in tables or frames sliced from a sample), Sampler (pitched or sliced,
 loop points), Granular, Noise, Envelope, LFO (tempo sync), Random (per-variant or
@@ -61,7 +79,8 @@ C/V velocity).
 
 **Arrangement.** The dock's Arrangement tab is a timeline. Each track plays one node:
 a sequencer plays its notes only inside its clips (from the clip's offset); a Sampler
-plays its sample from the clip start, so you can lay out vocal chops or loops. Toggle
+plays its sample from the clip start, so you can lay out vocal chops or loops. Nodes
+inside groups and module copies can be tracks too (listed with their group path). Toggle
 **Song** in the top bar to play and export the arrangement instead of the pattern.
 
 **Samples.** Drop audio *or video* files anywhere (video is reduced to its audio), or
@@ -128,7 +147,8 @@ different random generator, so it is equivalent rather than bit-identical.
 
 ## Project files
 
-*Save* writes `<name>.nodeaudio.json`: nodes (with groups nested), links, the
+*Save* writes `<name>.nodeaudio.json`: nodes (with groups nested), links, linked
+module definitions (`modules`, each stored once however many copies use it), the
 arrangement, settings and every sample embedded as base64 — one file is the whole
 project and opens the same on any device. The working copy also autosaves in the
 browser. *Share* copies a link with the project deflated into the URL (no samples).
@@ -150,8 +170,10 @@ js/live.js, recorder.js     MIDI/keyboard input, mic/tab recording
 js/loudness.js, dsp.js      BS.1770 loudness, FFT, spectrogram, onset detection
 js/renderview.js            render inspector
 js/wav.js                   WAV encoder (+smpl), loop seam, normalise/trim, zip
-js/project.js, presets.js   project JSON, undo, autosave, presets
+js/project.js, presets.js   project JSON, undo, autosave, presets, linked modules
+js/library.js               module library (across projects)
 js/share.js, worklets.js    share links, AudioWorklets (bitcrusher, granular)
 sw.js, manifest.webmanifest offline app
 tests/                      node --test unit tests
+ci/smoke.cjs                headless Chromium smoke test of the app
 ```
