@@ -17,7 +17,7 @@ ES modules need to be served over http (not `file://`):
 python -m http.server 5517
 ```
 
-Then open <http://localhost:5517>. Run the tests with `node --test tests/`.
+Then open <http://localhost:5517>. Run the unit tests with `npm test`, and the browser smoke test (needs Playwright with Chromium) with `npm run smoke`. CI runs both on every pull request.
 
 ## Templates
 
@@ -175,4 +175,5 @@ js/library.js               module library (across projects)
 js/share.js, worklets.js    share links, AudioWorklets (bitcrusher, granular)
 sw.js, manifest.webmanifest offline app
 tests/                      node --test unit tests
+ci/smoke.cjs                headless Chromium smoke test of the app
 ```
